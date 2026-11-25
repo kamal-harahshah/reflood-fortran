@@ -2,6 +2,8 @@
 #   make            build optimised executable (release)
 #   make debug      build with run-time checks (-fcheck=all, backtrace, FPE traps)
 #   make run        build and run
+#   make test       build and run all tests in tests/
+#   make test-debug clean, then build and run all tests with the debug flags
 #   make clean      remove build products
 # GNU make predefines FC=f77, so override it unless the user set FC explicitly.
 ifeq ($(origin FC),default)
@@ -15,12 +17,13 @@ RELEASE := -O2 $(WARN)
 DEBUG   := -O0 -g $(WARN) -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow
 
 # Compilation order matters for modules: list dependencies first.
-SRC := src/kinds.f90 src/main.f90
+LIB := src/kinds.f90 src/analytical.f90 src/conduction.f90 src/io.f90
+SRC := $(LIB) src/main.f90
 OBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(SRC))
 
 FFLAGS ?= $(RELEASE)
 
-.PHONY: all debug run clean
+.PHONY: all debug run test test-debug clean
 all: $(TARGET)
 
 debug:
@@ -36,8 +39,27 @@ $(BUILD)/%.o: src/%.f90 | $(BUILD)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-# Explicit module dependency
-$(BUILD)/main.o: $(BUILD)/kinds.o
+# Explicit module dependencies
+$(BUILD)/analytical.o $(BUILD)/conduction.o: $(BUILD)/kinds.o
+$(BUILD)/io.o: $(BUILD)/conduction.o
+$(BUILD)/main.o: $(BUILD)/io.o $(BUILD)/conduction.o
+
+# Tests: each tests/test_*.f90 is a program linked against the library objects.
+LIBOBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(LIB))
+TESTS  := $(patsubst tests/%.f90,$(BUILD)/%,$(wildcard tests/test_*.f90))
+
+$(BUILD)/test_%: tests/test_%.f90 $(LIBOBJ)
+	$(FC) $(FFLAGS) -J$(BUILD) -o $@ $< $(LIBOBJ)
+
+test: $(TESTS)
+	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+
+# Tests with run-time checks: library AND test programs are rebuilt with the
+# debug flags (-fcheck=all, FPE traps), unlike `make debug test`, which would
+# compile the test program with the release flags.
+test-debug:
+	$(MAKE) clean
+	$(MAKE) FFLAGS="$(DEBUG)" test
 
 run: all
 	./$(TARGET)

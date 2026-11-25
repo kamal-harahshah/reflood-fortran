@@ -3,3 +3,4 @@ build/
 *.mod
 __pycache__/
 *.csv.tmp
+results/*.csv

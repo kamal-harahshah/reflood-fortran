@@ -1,0 +1,533 @@
+!> V1 verification tests: analytical comparison, grid/time convergence,
+!> energy balance and explicit stability limit. Exit code /= 0 on failure.
+program test_conduction
+  use kinds, only: dp
+  use conduction
+  use analytical
+  implicit none
+
+  integer :: nfail = 0
+
+  !=====================================================================
+  ! ENERGY-AUDIT ACCEPTANCE CRITERIA
+  ! Fixed BEFORE the first run of these tests. They must never be changed
+  ! after seeing a result: a failure is to be investigated, not loosened.
+  !
+  ! Residual (decision D1):
+  !   R = sum_i cap(i)*(T_i(N) - T_i(0)) - (Q_gen - Q_loss)
+  !   Q_gen = sum over steps of dt*rod_source_power, Q_loss = sum of `loss`;
+  !   both Kahan-summed in this file; the sum over cells is Kahan-summed too.
+  !   Computing dE from T - T_i(0) removes cancellation error in the DIAGNOSTIC
+  !   only; it does not make the solution itself more accurate.
+  !
+  ! Scales (C1, D2):
+  !   S_fp   = max over steps (initial state included) of sum_i cap(i)*|T_i|
+  !            with ABSOLUTE temperatures (T_ref = 0), because rounding is
+  !            committed on the absolute temperatures held in the state.
+  !   S_phys = max(|dE|, |Q_gen|, |Q_loss|)
+  !   S      = max(S_fp, S_phys)
+  !
+  ! Acceptance (D3):   |R| <= c * (N + n) * eps * S,   c = 10,  eps = epsilon(1_dp)
+  !   Rationale: each of the N steps commits rounding errors of a few eps,
+  !   relative to S_fp, on the stored state (Thomas elimination on a strictly
+  !   diagonally dominant tridiagonal system; its backward stability is
+  !   REFERENCE NEEDED). In the worst case these add linearly over the N steps.
+  !   The final sums over the n cells contribute a further n*eps*S. The safety
+  !   factor c = 10 covers the few floating-point operations per cell per step.
+  !   c is fixed a priori and is not to be tuned.
+  !   |R|/S_phys is informational only (undefined or misleading when dE ~ 0).
+  !   rho = |R|/(eps*S) is reported for every case.
+  !
+  ! Mutation test E4: the same bookkeeping, but with the loss recomputed from
+  !   the stored T before/after each step using a WRONG theta weight
+  !   theta_w = theta + 0.5 if that is <= 1, else theta - 0.5 (clipping alone
+  !   would make theta = 1 a no-op mutation). The test passes only if the
+  !   residual exceeds the acceptance bound by at least mutation_factor = 100.
+  !=====================================================================
+  real(dp), parameter :: eps = epsilon(1.0_dp)
+  real(dp), parameter :: c_energy = 10.0_dp
+  real(dp), parameter :: mutation_factor = 100.0_dp
+
+  ! physical parameters shared by the audit cases
+  real(dp), parameter :: a_radius = 0.005_dp, a_k = 3.0_dp, a_rho = 1.0e4_dp
+  real(dp), parameter :: a_cp = 300.0_dp, a_tinf = 300.0_dp
+
+  type :: result_t
+    real(dp) :: r = 0.0_dp, s = 0.0_dp, rho = 0.0_dp, bound = 0.0_dp
+    real(dp) :: de = 0.0_dp, qg = 0.0_dp, ql = 0.0_dp
+  end type result_t
+
+  call test_slab_vs_analytic()
+  call test_cylinder_steady()
+  call test_spatial_order()
+  call test_temporal_order()
+  call test_energy_audit()
+  call test_steady_direct()
+  call test_steady_march()
+  call test_explicit_stability()
+
+  print '(a)', repeat('-', 60)
+  if (nfail == 0) then
+    print '(a)', 'ALL TESTS PASSED'
+  else
+    print '(a,i0,a)', 'FAILED: ', nfail, ' check(s)'
+    error stop 1
+  end if
+
+contains
+
+  subroutine check(name, ok, detail)
+    character(len=*), intent(in) :: name
+    logical, intent(in) :: ok
+    real(dp), intent(in) :: detail
+    if (ok) then
+      print '(a,a,es10.3)', '[PASS] ', name // ' : ', detail
+    else
+      print '(a,a,es10.3)', '[FAIL] ', name // ' : ', detail
+      nfail = nfail + 1
+    end if
+  end subroutine check
+
+  !> Unit slab (R = alpha = 1), no source, run to t_end.
+  subroutine run_slab(n, theta, dt, t_end, bi, rod)
+    integer, intent(in) :: n
+    real(dp), intent(in) :: theta, dt, t_end, bi
+    type(rod_t), intent(out) :: rod
+    real(dp) :: loss
+    integer :: i, ns
+    call rod_init(rod, geom_slab, n, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, bi, 0.0_dp, 0.0_dp, 1.0_dp)
+    ns = nint(t_end / dt)
+    do i = 1, ns
+      call rod_step(rod, dt, theta, loss)
+    end do
+  end subroutine run_slab
+
+  !> max |T_num - T_exact| over cell centres, slab.
+  function slab_error(rod, fo, bi) result(err)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: fo, bi
+    real(dp) :: err
+    integer :: i
+    err = 0.0_dp
+    do i = 1, rod%n
+      err = max(err, abs(rod%t(i) - slab_transient(rod%r_cell(i), fo, bi, 200)))
+    end do
+  end function slab_error
+
+  subroutine test_slab_vs_analytic()
+    type(rod_t) :: rod
+    real(dp) :: err
+    call run_slab(200, 0.5_dp, 1.0e-4_dp, 0.3_dp, 1.0_dp, rod)
+    err = slab_error(rod, 0.3_dp, 1.0_dp)
+    call check('slab transient vs series (Bi=1, Fo=0.3, N=200)', err < 1.0e-5_dp, err)
+    call run_slab(200, 0.5_dp, 1.0e-4_dp, 0.3_dp, 10.0_dp, rod)
+    err = slab_error(rod, 0.3_dp, 10.0_dp)
+    call check('slab transient vs series (Bi=10, Fo=0.3, N=200)', err < 1.0e-4_dp, err)
+  end subroutine test_slab_vs_analytic
+
+  subroutine test_cylinder_steady()
+    type(rod_t) :: rod
+    real(dp) :: loss, err, scale, t_ex
+    integer :: i
+    real(dp), parameter :: r0 = 0.005_dp, k = 3.0_dp, h = 5000.0_dp, tinf = 300.0_dp, q = 3.0e8_dp
+    call rod_init(rod, geom_cylinder, 100, r0, k, 1.0e4_dp, 300.0_dp, h, tinf, q, tinf)
+    ! slowest decay time ~ 6 s; 400 s = ~70 e-folds
+    do i = 1, 400
+      call rod_step(rod, 1.0_dp, 1.0_dp, loss)
+    end do
+    err = 0.0_dp
+    do i = 1, rod%n
+      t_ex = cylinder_steady_source(rod%r_cell(i), r0, k, h, tinf, q)
+      err = max(err, abs(rod%t(i) - t_ex))
+    end do
+    scale = cylinder_steady_source(0.0_dp, r0, k, h, tinf, q) - tinf
+    call check('cylinder steady with source, rel. error', err / scale < 1.0e-4_dp, err / scale)
+  end subroutine test_cylinder_steady
+
+  !> Observed order from successive error ratios.
+  function order(e_coarse, e_fine) result(p)
+    real(dp), intent(in) :: e_coarse, e_fine
+    real(dp) :: p
+    p = log(e_coarse / e_fine) / log(2.0_dp)
+  end function order
+
+  subroutine test_spatial_order()
+    type(rod_t) :: rod
+    real(dp) :: e(4), p
+    integer :: i, n
+    print '(a)', 'Spatial convergence (Crank-Nicolson, dt = 2e-4, Bi=1, Fo=0.2):'
+    do i = 1, 4
+      n = 10 * 2**(i - 1)
+      call run_slab(n, 0.5_dp, 2.0e-4_dp, 0.2_dp, 1.0_dp, rod)
+      e(i) = slab_error(rod, 0.2_dp, 1.0_dp)
+      print '(a,i4,a,es11.4)', '   N = ', n, '  max error = ', e(i)
+    end do
+    p = order(e(3), e(4))
+    call check('spatial order (finest pair), expect ~2', p > 1.8_dp .and. p < 2.3_dp, p)
+  end subroutine test_spatial_order
+
+  subroutine test_temporal_order()
+    type(rod_t) :: ref, rod
+    real(dp) :: e(3), dt, p
+    integer :: i, j, th
+    real(dp) :: theta
+    character(len=24) :: lbl
+    real(dp), parameter :: tend = 0.2_dp
+    ! Self-convergence on a fixed grid (N=20): compare against the same
+    ! scheme with a very small dt so spatial error cancels.
+    do th = 1, 3
+      select case (th)
+      case (1); theta = 0.0_dp; lbl = 'explicit'
+      case (2); theta = 1.0_dp; lbl = 'implicit'
+      case default; theta = 0.5_dp; lbl = 'Crank-Nicolson'
+      end select
+      call run_slab(20, theta, 1.0e-5_dp, tend, 1.0_dp, ref)
+      print '(a,a)', 'Temporal convergence: ', trim(lbl)
+      do i = 1, 3
+        dt = 8.0e-4_dp / 2.0_dp**(i - 1)   ! 8e-4, 4e-4, 2e-4 (below explicit limit)
+        j = i
+        call run_slab(20, theta, dt, tend, 1.0_dp, rod)
+        e(j) = maxval(abs(rod%t - ref%t))
+        print '(a,es9.2,a,es11.4)', '   dt = ', dt, '  max diff = ', e(j)
+      end do
+      p = order(e(2), e(3))
+      if (th == 3) then
+        call check('temporal order ' // trim(lbl) // ', expect ~2', p > 1.8_dp .and. p < 2.3_dp, p)
+      else
+        call check('temporal order ' // trim(lbl) // ', expect ~1', p > 0.9_dp .and. p < 1.2_dp, p)
+      end if
+    end do
+  end subroutine test_temporal_order
+
+  !-------------------------------------------------------------------
+  ! Kahan (compensated) summation helpers
+  !-------------------------------------------------------------------
+  subroutine kadd(sum_, comp, x)
+    real(dp), intent(inout) :: sum_, comp
+    real(dp), intent(in) :: x
+    real(dp) :: y, t
+    y = x - comp
+    t = sum_ + y
+    comp = (t - sum_) - y
+    sum_ = t
+  end subroutine kadd
+
+  function ksum(x) result(sum_)
+    real(dp), intent(in) :: x(:)
+    real(dp) :: sum_, comp
+    integer :: i
+    sum_ = 0.0_dp
+    comp = 0.0_dp
+    do i = 1, size(x)
+      call kadd(sum_, comp, x(i))
+    end do
+  end function ksum
+
+  !> Run one audited case and return the residual and scales (decisions D1-D3).
+  !> presolve: first jump to the discrete steady state with one implicit step
+  !> (theta = 1, dt = 1e30); that step is NOT audited.
+  !> mutate: replace the loss by the wrong-theta-weight loss (test E4).
+  subroutine audit_run(geom, theta, n, nsteps, dt, h, qvol, tinit, presolve, mutate, res)
+    integer,  intent(in) :: geom, n, nsteps
+    real(dp), intent(in) :: theta, dt, h, qvol, tinit
+    logical,  intent(in) :: presolve, mutate
+    type(result_t), intent(out) :: res
+    type(rod_t) :: rod
+    real(dp), allocatable :: t0(:)
+    real(dp) :: qg, cg, ql, cl, s_fp, loss, theta_w, tn_old, de, s_phys
+    integer :: i
+
+    call rod_init(rod, geom, n, a_radius, a_k, a_rho, a_cp, h, a_tinf, qvol, tinit)
+    if (theta < 0.5_dp .and. dt > rod_max_stable_dt(rod, theta)) &
+      error stop 'audit_run: dt above the explicit stability limit'
+    if (presolve) call rod_step(rod, 1.0e30_dp, 1.0_dp, loss)
+    t0 = rod%t
+    qg = 0.0_dp; cg = 0.0_dp; ql = 0.0_dp; cl = 0.0_dp
+    s_fp = sum(rod%cap * abs(rod%t))
+    if (theta + 0.5_dp <= 1.0_dp) then
+      theta_w = theta + 0.5_dp
+    else
+      theta_w = theta - 0.5_dp
+    end if
+
+    do i = 1, nsteps
+      tn_old = rod%t(n)
+      call rod_step(rod, dt, theta, loss)
+      if (mutate) loss = dt * rod%g_b * (theta_w * rod%t(n) + (1.0_dp - theta_w) * tn_old - rod%t_inf)
+      call kadd(qg, cg, dt * rod_source_power(rod))
+      call kadd(ql, cl, loss)
+      s_fp = max(s_fp, sum(rod%cap * abs(rod%t)))
+    end do
+
+    de = ksum(rod%cap * (rod%t - t0))
+    s_phys = max(abs(de), abs(qg), abs(ql))
+    res%de = de
+    res%qg = qg
+    res%ql = ql
+    res%r = de - (qg - ql)
+    res%s = max(s_fp, s_phys)
+    res%rho = abs(res%r) / (eps * res%s)
+    res%bound = c_energy * real(nsteps + n, dp) * eps * res%s
+  end subroutine audit_run
+
+  subroutine table_header()
+    print '(a)', 'case       theta geom     N    n      |R| [J]       S [J]    rho     bound [J]  result'
+  end subroutine table_header
+
+  subroutine table_row(tag, geom, theta, n, nsteps, res, ok)
+    character(len=*), intent(in) :: tag
+    integer, intent(in) :: geom, n, nsteps
+    real(dp), intent(in) :: theta
+    type(result_t), intent(in) :: res
+    logical, intent(in) :: ok
+    character(len=5) :: gname
+    character(len=4) :: verdict
+    gname = merge('slab ', 'cyl  ', geom == geom_slab)
+    verdict = merge('PASS', 'FAIL', ok)
+    if (.not. ok) nfail = nfail + 1
+    print '(a10,1x,f4.2,1x,a5,1x,i5,1x,i4,1x,es12.3,1x,es11.3,1x,es8.1,1x,es11.3,2x,a)', &
+      tag, theta, gname, nsteps, n, abs(res%r), res%s, res%rho, res%bound, verdict
+  end subroutine table_row
+
+  !> E1 (source, h > 0), E2 (dE ~ 0 cases) and E4 (mutation).
+  subroutine test_energy_audit()
+    type(result_t) :: res
+    integer :: ig, it, geom
+    real(dp) :: th(3)
+    th = [0.0_dp, 0.5_dp, 1.0_dp]
+
+    print '(a)', 'Energy audit  |R| <= 10*(N+n)*eps*S   (rho = |R|/(eps*S))'
+    call table_header()
+    do ig = 1, 2
+      geom = ig - 1
+      do it = 1, 3
+        ! E1a / E1b: heat source, convective surface, real dE
+        call audit_run(geom, th(it), 30, 500, 1.0e-4_dp, 2000.0_dp, 1.0e8_dp, 400.0_dp, .false., .false., res)
+        call table_row('E1a', geom, th(it), 30, 500, res, abs(res%r) <= res%bound)
+        call audit_run(geom, th(it), 100, 2000, 1.0e-4_dp, 2000.0_dp, 1.0e8_dp, 400.0_dp, .false., .false., res)
+        call table_row('E1b', geom, th(it), 100, 2000, res, abs(res%r) <= res%bound)
+        ! E2a: uniform equilibrium T = t_inf, no source -> dE ~ 0, Q ~ 0
+        call audit_run(geom, th(it), 30, 500, 1.0e-4_dp, 2000.0_dp, 0.0_dp, a_tinf, .false., .false., res)
+        call table_row('E2a', geom, th(it), 30, 500, res, abs(res%r) <= res%bound)
+      end do
+      ! E2b: discrete steady state with source (dE ~ 0 while Q_gen = Q_loss is large)
+      call audit_run(geom, 0.5_dp, 30, 200, 1.0_dp, 2000.0_dp, 1.0e8_dp, a_tinf, .true., .false., res)
+      call table_row('E2b', geom, 0.5_dp, 30, 200, res, abs(res%r) <= res%bound)
+      call audit_run(geom, 1.0_dp, 30, 200, 1.0_dp, 2000.0_dp, 1.0e8_dp, a_tinf, .true., .false., res)
+      call table_row('E2b', geom, 1.0_dp, 30, 200, res, abs(res%r) <= res%bound)
+    end do
+
+    print '(a)', 'Mutation test E4: wrong theta weight in the loss must exceed the bound by >= 100x'
+    call table_header()
+    do ig = 1, 2
+      geom = ig - 1
+      do it = 1, 3
+        call audit_run(geom, th(it), 30, 500, 1.0e-4_dp, 2000.0_dp, 1.0e8_dp, 400.0_dp, .false., .true., res)
+        call table_row('E4 mutant', geom, th(it), 30, 500, res, abs(res%r) > mutation_factor * res%bound)
+      end do
+    end do
+  end subroutine test_energy_audit
+
+  !-------------------------------------------------------------------
+  ! Helpers for the steady-state tests
+  !-------------------------------------------------------------------
+
+  !> G*v for the symmetric conductance matrix of the rod.
+  function g_times(rod, v) result(gv)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: v(:)
+    real(dp) :: gv(size(v))
+    integer :: n
+    n = rod%n
+    gv = (rod%g_e + rod%g_w) * v
+    gv(n) = gv(n) + rod%g_b * v(n)
+    gv(2:n) = gv(2:n) - rod%g_w(2:n) * v(1:n - 1)
+    gv(1:n - 1) = gv(1:n - 1) - rod%g_e(1:n - 1) * v(2:n)
+  end function g_times
+
+  !> Solve G x = b (own Thomas implementation, independent of the library).
+  subroutine solve_g(rod, b, x)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: b(:)
+    real(dp), intent(out) :: x(:)
+    real(dp) :: c(size(b)), d(size(b)), di, lo, w
+    integer :: i, n
+    n = rod%n
+    di = rod%g_e(1) + rod%g_w(1)
+    if (n == 1) di = di + rod%g_b
+    c(1) = -rod%g_e(1) / di
+    d(1) = b(1) / di
+    do i = 2, n
+      di = rod%g_e(i) + rod%g_w(i)
+      if (i == n) di = di + rod%g_b
+      lo = -rod%g_w(i)
+      w = di - lo * c(i - 1)
+      c(i) = -rod%g_e(i) / w
+      d(i) = (b(i) - lo * d(i - 1)) / w
+    end do
+    x(n) = d(n)
+    do i = n - 1, 1, -1
+      x(i) = d(i) - c(i) * x(i + 1)
+    end do
+  end subroutine solve_g
+
+  !> Smallest eigenvalue of C^-1 G by inverse iteration with the C-inner
+  !> product (the Rayleigh quotient is >= the true lambda_min, and the
+  !> iteration is run far past convergence: 400 iterations).
+  function lambda_min(rod) result(lam)
+    type(rod_t), intent(in) :: rod
+    real(dp) :: lam
+    real(dp) :: v(rod%n), x(rod%n), gv(rod%n)
+    integer :: it
+    v = 1.0_dp
+    do it = 1, 400
+      call solve_g(rod, rod%cap * v, x)
+      v = x / sqrt(sum(rod%cap * x * x))
+    end do
+    gv = g_times(rod, v)
+    lam = sum(v * gv) / sum(rod%cap * v * v)
+  end function lambda_min
+
+  !> sum of the magnitudes of all terms of the global steady balance
+  function steady_scale(rod) result(s)
+    type(rod_t), intent(in) :: rod
+    real(dp) :: s
+    real(dp) :: gsum(rod%n)
+    gsum = rod%g_e + rod%g_w
+    gsum(rod%n) = gsum(rod%n) + rod%g_b
+    s = sum(gsum * abs(rod%t)) + abs(rod_source_power(rod)) + rod%g_b * abs(rod%t_inf)
+  end function steady_scale
+
+  !-------------------------------------------------------------------
+  ! E3a  Direct steady solution by ONE implicit step (theta = 1, dt = 1e30)
+  !   The step then solves G*T = s (cap/dt ~ 1e-30 is far below eps relative
+  !   to G). Summing the n discrete equations, the internal fluxes cancel and
+  !   g_b*(T_n - t_inf) = qvol*sum(vol) must hold up to rounding.
+  !   Criterion (fixed a priori):
+  !     | g_b*(T_n - t_inf) - P | <= c*n*eps*S_ss,
+  !     S_ss = sum_i (g_e+g_w+gb_i)|T_i| + P + g_b|t_inf|
+  !   i.e. the magnitude of every term that is combined in the global balance;
+  !   the Thomas solution has a small backward error on this strictly
+  !   diagonally dominant system (REFERENCE NEEDED), and the row sum of the
+  !   residual gives the balance error.
+  !-------------------------------------------------------------------
+  subroutine test_steady_direct()
+    type(rod_t) :: rod
+    real(dp) :: loss, p, flux, s_ss, bound, rho
+    integer :: geom
+    print '(a)', 'E3a direct steady solution: |g_b(T_n-T_inf) - P| <= 10*n*eps*S_ss'
+    do geom = 0, 1
+      call rod_init(rod, geom, 100, a_radius, a_k, a_rho, a_cp, 5000.0_dp, a_tinf, 3.0e8_dp, a_tinf)
+      call rod_step(rod, 1.0e30_dp, 1.0_dp, loss)
+      p = rod_source_power(rod)
+      flux = rod%g_b * (rod%t(rod%n) - rod%t_inf)
+      s_ss = steady_scale(rod)
+      bound = c_energy * real(rod%n, dp) * eps * s_ss
+      rho = abs(flux - p) / (eps * s_ss)
+      print '(a,a5,a,es10.3,a,es10.3,a,es8.1,a,es10.3)', '  geom ', merge('slab ', 'cyl  ', geom == 0), &
+        ' |flux-P| [W] = ', abs(flux - p), '  S_ss = ', s_ss, '  rho = ', rho, '  bound = ', bound
+      call check('E3a steady balance, ' // merge('slab', 'cyl ', geom == 0), abs(flux - p) <= bound, rho)
+    end do
+  end subroutine test_steady_direct
+
+  !-------------------------------------------------------------------
+  ! E3b  Time marching to steady state (backward Euler, dt = 1, 400 steps)
+  !   Reference: the direct steady solution of E3a for the same rod.
+  !   Criterion (fixed a priori), with lambda_min computed (inverse iteration),
+  !   lambda_G = Gershgorin bound = 2/rod_max_stable_dt(theta = 0):
+  !     err_inf = max_i |T_i(N) - T_ss,i|
+  !     tol = r1**N * ||e0||_C / sqrt(min cap)                      (decay)
+  !         + c*eps*max|T_ss| * ( n*(1+x)/x + kappa )               (rounding)
+  !   with x = lambda_min*dt, r1 = 1/(1+x) the slowest backward-Euler
+  !   amplification factor (NOT exp(-lambda t): 1/(1+x) > exp(-x), so exp()
+  !   would under-estimate the remaining error), ||e0||_C the C-weighted
+  !   2-norm of the initial error (so the inf-norm is bounded by
+  !   ||e||_C/sqrt(min cap)).
+  !   Rounding term: a per-step perturbation of size c*n*eps*max|T| is damped
+  !   by r1 each step, so the stationary accumulation is that value times
+  !   1/(1-r1) = (1+x)/x; the reference T_ss itself carries the forward error of
+  !   a direct solve, bounded by kappa*(backward error) with
+  !   kappa = lambda_G/lambda_min (conditioning of the generalized problem).
+  !   Afterwards one more AUDITED step (theta = 1, dt = 1) must satisfy the
+  !   energy criterion |R| <= c*(1+n)*eps*S.
+  !-------------------------------------------------------------------
+  subroutine test_steady_march()
+    type(rod_t) :: rod, ref
+    real(dp) :: loss, lam, lam_g, x, r1, e0c, tol, err, kappa
+    real(dp) :: qg, cg, ql, cl, de, s_fp, s_phys, s, bnd, rr
+    real(dp), allocatable :: t0(:)
+    integer :: geom, i
+    integer, parameter :: nsteps = 400
+    real(dp), parameter :: dt = 1.0_dp
+
+    print '(a)', 'E3b time-marched steady state (backward Euler, dt=1, 400 steps)'
+    do geom = 0, 1
+      call rod_init(ref, geom, 100, a_radius, a_k, a_rho, a_cp, 5000.0_dp, a_tinf, 3.0e8_dp, a_tinf)
+      call rod_step(ref, 1.0e30_dp, 1.0_dp, loss)
+      call rod_init(rod, geom, 100, a_radius, a_k, a_rho, a_cp, 5000.0_dp, a_tinf, 3.0e8_dp, a_tinf)
+      lam = lambda_min(rod)
+      lam_g = 2.0_dp / rod_max_stable_dt(rod, 0.0_dp)
+      kappa = lam_g / lam
+      x = lam * dt
+      r1 = 1.0_dp / (1.0_dp + x)
+      e0c = sqrt(sum(rod%cap * (a_tinf - ref%t)**2))
+      tol = r1**nsteps * e0c / sqrt(minval(rod%cap)) &
+          + c_energy * eps * maxval(abs(ref%t)) * (real(rod%n, dp) * (1.0_dp + x) / x + kappa)
+      do i = 1, nsteps
+        call rod_step(rod, dt, 1.0_dp, loss)
+      end do
+      err = maxval(abs(rod%t - ref%t))
+      print '(a,a5,a,es10.3,a,es10.3,a,es10.3,a,es10.3)', '  geom ', merge('slab ', 'cyl  ', geom == 0), &
+        ' lambda_min = ', lam, '  kappa = ', kappa, '  err_inf [K] = ', err, '  tol = ', tol
+      call check('E3b marched T vs direct steady T, ' // merge('slab', 'cyl ', geom == 0), err <= tol, err / tol)
+
+      ! one extra audited step at (numerical) steady state
+      t0 = rod%t
+      s_fp = sum(rod%cap * abs(rod%t))
+      call rod_step(rod, dt, 1.0_dp, loss)
+      s_fp = max(s_fp, sum(rod%cap * abs(rod%t)))
+      qg = 0.0_dp; cg = 0.0_dp; ql = 0.0_dp; cl = 0.0_dp
+      call kadd(qg, cg, dt * rod_source_power(rod))
+      call kadd(ql, cl, loss)
+      de = ksum(rod%cap * (rod%t - t0))
+      s_phys = max(abs(de), abs(qg), abs(ql))
+      s = max(s_fp, s_phys)
+      rr = de - (qg - ql)
+      bnd = c_energy * real(1 + rod%n, dp) * eps * s
+      print '(a,es10.3,a,es10.3,a,es10.3)', '      audited step at steady state: |R| = ', abs(rr), &
+        '  S = ', s, '  bound = ', bnd
+      call check('E3b audited step at steady state, ' // merge('slab', 'cyl ', geom == 0), &
+                 abs(rr) <= bnd, abs(rr) / (eps * s))
+    end do
+  end subroutine test_steady_march
+
+  subroutine test_explicit_stability()
+    type(rod_t) :: rod
+    real(dp) :: dtmax, loss, t_end_max
+    integer :: i
+    call rod_init(rod, geom_slab, 20, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 0.0_dp, 1.0_dp)
+    dtmax = rod_max_stable_dt(rod, 0.0_dp)
+    ! 1D slab: Fo = alpha dt/dr^2 <= 0.5  ->  dt <= 0.5 dr^2
+    call check('explicit dt limit equals 0.5 dr^2/alpha, rel. diff', &
+               abs(dtmax / (0.5_dp * (1.0_dp/20.0_dp)**2) - 1.0_dp) < 1.0e-9_dp, &
+               dtmax / (0.5_dp * (1.0_dp/20.0_dp)**2) - 1.0_dp)
+    ! Starting with a checkerboard (worst-case mode)
+    do i = 1, rod%n
+      rod%t(i) = merge(1.0_dp, -1.0_dp, mod(i, 2) == 0)
+    end do
+    do i = 1, 400
+      call rod_step(rod, 0.9_dp * dtmax, 0.0_dp, loss)
+    end do
+    t_end_max = maxval(abs(rod%t))
+    call check('explicit at 0.9 dt_max stays bounded', t_end_max < 1.0_dp, t_end_max)
+    do i = 1, rod%n
+      rod%t(i) = merge(1.0_dp, -1.0_dp, mod(i, 2) == 0)
+    end do
+    do i = 1, 400
+      call rod_step(rod, 1.1_dp * dtmax, 0.0_dp, loss)
+    end do
+    t_end_max = maxval(abs(rod%t))
+    call check('explicit at 1.1 dt_max blows up', t_end_max > 1.0e3_dp, t_end_max)
+  end subroutine test_explicit_stability
+
+end program test_conduction
