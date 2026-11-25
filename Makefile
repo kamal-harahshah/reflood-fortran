@@ -13,11 +13,13 @@ BUILD   := build
 TARGET  := $(BUILD)/reflood
 
 WARN    := -std=f2018 -Wall -Wextra -pedantic -Wconversion -Wimplicit-interface
-RELEASE := -O2 $(WARN)
-DEBUG   := -O0 -g $(WARN) -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow
+# No FMA contraction: the energy-residual bound (docs/model.md) assumes one rounding per operation.
+FP      := -ffp-contract=off
+RELEASE := -O2 $(FP) $(WARN)
+DEBUG   := -O0 -g $(FP) $(WARN) -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow
 
 # Compilation order matters for modules: list dependencies first.
-LIB := src/kinds.f90 src/analytical.f90 src/conduction.f90 src/io.f90
+LIB := src/kinds.f90 src/analytical.f90 src/conduction.f90 src/energy_audit.f90 src/io.f90
 SRC := $(LIB) src/main.f90
 OBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(SRC))
 
@@ -41,8 +43,9 @@ $(BUILD):
 
 # Explicit module dependencies
 $(BUILD)/analytical.o $(BUILD)/conduction.o: $(BUILD)/kinds.o
+$(BUILD)/energy_audit.o: $(BUILD)/conduction.o
 $(BUILD)/io.o: $(BUILD)/conduction.o
-$(BUILD)/main.o: $(BUILD)/io.o $(BUILD)/conduction.o
+$(BUILD)/main.o: $(BUILD)/io.o $(BUILD)/conduction.o $(BUILD)/energy_audit.o
 
 # Tests: each tests/test_*.f90 is a program linked against the library objects.
 LIBOBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(LIB))
