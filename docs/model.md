@@ -30,6 +30,17 @@ file cited Incropera & DeWitt, Ch. 2-3, from memory; not verified).
   (named constants `rod_ok`, `rod_err_*`); without it a failure prints the offending value and stops.
   `input_validate` (io) checks dt, t_end, t_end/dt integer within 4 eps max(1, t_end/dt), 1 <= nsteps < huge(0)
   (checked before `nint`), output_every >= 1.
+- `rod_init` never touches the floating-point environment (flags, halting modes, traps). After the finite/sign checks it
+  calls `derived_in_range`, a magnitude pre-check in integer arithmetic on binary exponents (`exponent`), BEFORE any
+  floating-point operation that could overflow. It rejects (code `rod_err_cap`) every input for which dr, vol, cap,
+  g_e, g_w, u or g_b would overflow, or dr, rho*cp, vol(1), cap(1) or (n >= 2) a conductance would not be a normal
+  number (zero cap or zero conductance would silently disconnect cells). Every bound is an exponent sum
+  (value < 2^U, value >= 2^L, constants 2 pi < 2^3, limit maxexponent - 2), so it is conservative by a small number
+  of binary orders at most per factor and never raises an exception itself. Verified by tests P8-1 (flags and halting
+  modes unchanged, 10 cases), P8-2 (all 1296 combinations of {1e-30, 1, 1e30} accepted), P8-3 (40000 random sets over
+  up to 628 decades: no exception under test-debug traps, every accepted rod is finite with cap > 0, dr > 0) and P8-6
+  (no conductance underflowed to zero). Limit: `rod_step` and `rod_max_stable_dt` have no such pre-check; extreme dt or
+  extreme (but accepted) parameters can still overflow there (open item).
 
 ### Energy residual and its frozen bound (`src/energy_audit.f90`)
 Definitions: `R = dE - (Q_gen - Q_loss)`, `dE = sum_i cap_i (T_i(N) - T_i(0))`, `Q_gen = sum_k dt P`,
@@ -85,6 +96,58 @@ I6 insulated cylinder J0 mode (spatial order 2.00); B7 surface temperature; B8 o
 small-h continuity (D = max |T_h - T_0| = 0.4617 h for h = 1e-6, 1e-8, 1e-10).
 I6 covers only the insulated cylinder; the transient cylinder with h > 0 still has no analytical reference (gap C8).
 
+### The constant 20 in tests I1-I5
+The tolerances of I1-I5 contain `c_b = 20` (in units of eps = 2u, u = eps/2 the unit roundoff). Here it is derived by
+counting the rounding operations of one `rod_step` (lines 223-243 of `src/conduction.f90`, `thomas`), first-order model
+`fl(x o y) = (x o y)(1+e)`, `|e| <= u` (REFERENCE NEEDED); n u^2 terms are dropped. The stored `cap`, `g_e`, `g_w`, `g_b`,
+`qvol vol` define the discrete operator and are treated as exact data. Notation: `c = cap_j/dt`, `S3 = g_e+g_w+gb`.
+
+| Part | Operations (per row j) | Roundings | Relative bound |
+| --- | --- | --- | --- |
+| A: `di = c + theta S3` | `cap/dt` (1); `g_e+g_w` (1); `+gb` (1); `theta*` (1); final sum of non-negative terms (1) | 5 | 4u di (operands 1u and 3u, plus 1u) |
+| A: `lo = -theta g_w`, `up = -theta g_e` | product (1) each, negation exact | 1 | u |
+| b: `a = (cap/dt) T_j` | division, product | 2 | 2u |
+| b: `lexp = ((s - S3 T_j) + g_w T_(j-1)) + g_e T_(j+1)` | `S3 T`: 2 sums + 1 product (3); `g_w T` (1); `g_e T` (1); `s = qvol vol` (1; 2 for j = n); 3 additions | 5 products + 3 additions | 3u per term + 3u of the sum = 6u of `Sigma_L = abs(s) + S3 abs(T_j) + g_w abs(T_(j-1)) + g_e abs(T_(j+1))` |
+| b: `(1-theta) lexp`, `theta s` | `1-theta` (1) and product (1); `theta s` (1) | 3 | adds 2u (1-theta) Sigma_L and 3u theta abs(s) with the term errors above |
+| b: final sums | 2 additions | 2 | 2u of (abs(a) + (1-theta) Sigma_L + theta abs(s)) |
+| Thomas solve | LU (2) + forward substitution (2) + back substitution (3), `abs(L) abs(U) = abs(A)` for these M-matrices | 7 | 7u abs(A) (REFERENCE NEEDED; measured maximum 1.495 eps = 3u, `step1d.md`) |
+
+Totals per row (u c Tmax as unit, `abs(T) <= Tmax`):
+`abs(rho_j) <= (4 + 7) u (abs(A) abs(T'))_j + abs(Delta b_j)`, `abs(Delta b_j) <= u [4 abs(a) + 10 (1-theta) Sigma_L + 5 theta abs(s)]`.
+With `S3 <= lambda_G cap/2` (Gershgorin, see stability section) one gets `(abs(A) 1)_j <= c (1 + theta L)`,
+`abs(a) <= c Tmax`, `Sigma_L <= abs(s) + L c Tmax`, hence per step, in units of `u c Tmax`:
+
+| Case | Derived worst case | Under the test condition `(1-theta) L <= 2` | Tolerance coefficient (`20 eps = 40u`) | Margin (min over theta, L) |
+| --- | --- | --- | --- | --- |
+| no source (I1, I2, I5, I4 run 1) | `15 + 10 (1-theta) L + 11 theta L` | `<= 35 + 11 theta L` | `40 (2 + theta L) = 80 + 40 theta L` | 2.29 (theta = 0, L = 2) |
+| uniform source, `abs(s) dt/cap <= Tmax` (I3, I4 run 2) | `25 + 10 (1-theta) L + 11 theta L` | `<= 45 + 11 theta L` | `40 (3 + theta L) = 120 + 40 theta L` | 2.67 (theta = 0, L = 2) |
+| I5(i) additionally evaluates `g^N` with `g = (1-(1-theta)x)/(1+theta x)`: 6 roundings, `6u` per factor | `<= 41 + 11 theta L` | | `80 + 40 theta L + 4` (the `2N eps` term) | 2.05 |
+
+The error recursion is `e_(k+1) = A^-1 (B e_k + rho_k)` with `A^-1 >= 0`, `A^-1 (cap/dt) = 1` and
+`norm_inf(A^-1 B) <= 1` when `(1-theta) L <= 2`, so `norm(e_N) <= N max_j (abs(rho_j) dt/cap_j)`: this is why the
+per-step coefficient is multiplied by N and why the units are `abs(rho_j) dt/cap_j`. Conclusion: the derivation justifies
+`c_b = 20` (40u) with a margin of at least 2.0 over the counted worst case; it is a budget, not a measurement (measured
+errors are 1e-5 .. 1e-2 of the tolerance because the worst case never occurs). I1-I5 detect O(1) errors (e.g. a
+leaking `g_b`, a wrong weight) but not a relative error of 1e-10.
+
+Relation to `c_b = 7u` of the energy bound: 7u is only the Thomas part (2 + 2 + 3 roundings), 3.5 eps in the `rho` term of
+the frozen bound. The constant 20 eps = 40u is the budget of the WHOLE step in the max-norm error recursion: assembly of
+A (4u), assembly of b (4u .. 10u scaled by the explicit part) and the solve (7u), with a margin of about 2. The F1a
+criterion of E3b uses `10 eps = 20u`: for an implicit step with `T, s >= 0` the same count gives
+`(4+7) u (abs(A) abs(T)) + 5u abs(b) <= 11u (abs(A)abs(T) + abs(b))`, i.e. 5.5 eps against 10 eps (margin 1.8). The
+frozen energy bound does not use 20 at all; its coefficients (6.5, 9.5, 0.5, 10) come from the column-sum identity in
+`step1d.md` A.
+
+### V1 limits that V2 must lift
+| Limit in V1 | Where it is built in | What V2 must change |
+| --- | --- | --- |
+| h and t_inf fixed at `rod_init`, constant in time | `rod%u`, `rod%g_b`, `rod%t_inf` stored once; `rod_step` assembles `gb`, `g_b t_inf` from them; `rod_surface_temperature` | time-dependent (or per-step) h(t), t_inf(t): per-step assembly of `g_b`, `u`; re-derive the bound with per-step coefficients |
+| constant dt per audited run | `audit_step` does `error stop` when dt changes; the bound uses one `L = lambda_G dt` for all N steps | variable dt: sum of per-step terms `N [6.5 + (9.5-theta) L]` -> `sum_k [6.5 + (9.5-theta) L_k]`, and the same for lambda_G if g_b varies |
+| constant coefficients in the bound | `lambda_G = 2/rod_max_stable_dt(rod, 0)` evaluated once; `S_fp` with a single `t_inf`; `qvol` constant | recompute lambda_G (or an upper bound) over the run; `S_fp` with max over time of `abs(t_inf(t))`; time-dependent source |
+| uniform grid and constant properties | `dr = radius/n`, `fac k rf^m/dr`, `rod%dr` in `u` and `Ts`; bitwise `g_e(i) = g_w(i+1)` (S4); eigenmode references (I5, I6) assume a uniform grid | non-uniform `dr_i`, variable k(T), rho(T), cp(T): conductance and capacity assembled per step; eigenmode tests need new references |
+| one theta per run | `audit_start(a, rod, theta)` stores theta | theta schedule: per-step coefficient `(9.5 - theta_k)` |
+| no magnitude pre-check in `rod_step` / `rod_max_stable_dt` | only `rod_init` has `derived_in_range` | the same exponent pre-check for dt and for per-step rebuilt coefficients |
+
 ### Assumptions / limitations (V1)
 - Constant properties; uniform source; uniform grid; **h and t_inf are fixed at `rod_init` and constant in time: the
   energy bound, `audit_step` and the coefficient assembly assume this. Time-dependent h or t_inf is a V2 item and needs
@@ -110,6 +173,8 @@ I6 covers only the insulated cylinder; the transient cylinder with h > 0 still h
 | E3b last-step backward error (quad residual) | 3.2e-2 (slab), 6.2e-2 (cyl) of 10 eps; contraction 0.98 / 0.97 of its bound |
 | Kahan, 1e6 x 0.1 | error 0.25 eps; plain sum 6e4 eps |
 | Input validation | every rejection path: 63 checks (rod_init, rod_step, rod_max_stable_dt) + 17 (run parameters), plus n = 1 energy runs |
+| `rod_init` and the floating-point environment (P8-1, P8-2, P8-3, P8-6) | flags and halting modes unchanged in 10 cases; all 1296 realistic combinations accepted; 40000 random sets (up to 628 decades) with 0 violations under test-debug traps (25003 accepted, 14997 rejected) |
+| `lambda_min` of E3b (P8-5) | converged to a relative change <= 1e-13 in 8 (slab) / 11 (cyl) iterations; 200 further iterations change it by <= 1.4e-14; the old 400-iteration value agreed to 0 / 4.5e-15 |
 | S1-S4 stability | see above |
 
 Temporal orders of the first rows are measured against the same scheme on the same grid with
@@ -119,7 +184,8 @@ dt = 1e-5 (self-convergence), so spatial error cancels.
 - Gap C8: transient cylinder with h > 0 has no analytical reference.
 - Open note (not investigated): in Step 1c case 6 (cylinder, theta = 1, N = 4000), the experiment V4 showed a systematic
   drift (statistic -25.8) despite exact assembly and solve; unexplained.
-- V2: h and t_inf are fixed at `rod_init`; the energy bound would need extending for time-dependent coefficients.
+- V2: see "V1 limits that V2 must lift" (fixed h and t_inf, constant dt, constant coefficients in the bound, uniform grid).
+- `rod_step` and `rod_max_stable_dt` do not pre-check magnitudes (only `rod_init` does).
 - The coefficient c_b = 7u of the Thomas backward error, the first-order rounding model and all rounding-summation
   rules below are not verified against literature.
 

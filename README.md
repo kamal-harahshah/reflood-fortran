@@ -51,8 +51,7 @@ temporal order 1 / 1 / 2, explicit stability limit reproduced, insulated-rod
 Energy balance: the residual R = dE - (Q_gen - Q_loss) is checked against a derived
 rounding-error bound with no tunable constant (`docs/model.md`); it passed on a
 252-case pre-registered grid with |R|/bound <= 0.12 and in the tests with
-|R|/bound <= 5.4e-2 (the earlier "~1e-12" statement was only a typical relative size
-of R and is not a criterion). The energy tests cannot detect consistent errors in
+|R|/bound <= 5.4e-2. The energy tests cannot detect consistent errors in
 conductance or heat capacity; the analytical and eigenmode tests do.
 This is *verification* only; no validation against data.
 

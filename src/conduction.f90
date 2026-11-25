@@ -9,9 +9,7 @@
 !> Quantities are per m^2 of face (slab) or per metre of length (cylinder).
 module conduction
   use, intrinsic :: iso_fortran_env, only: error_unit
-  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_get_flag, ieee_set_flag, &
-                                           ieee_get_halting_mode, ieee_set_halting_mode, &
-                                           ieee_overflow, ieee_invalid, ieee_divide_by_zero
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use kinds, only: dp
   implicit none
   private
@@ -77,7 +75,6 @@ contains
 
     integer  :: i, m
     real(dp) :: dr, fac, rf_lo, rf_hi, u
-    logical  :: halt_o, halt_i, halt_z, flag_o, flag_i, flag_z, derived_ok
 
     if (present(status)) status = rod_ok
     if (geometry /= geom_slab .and. geometry /= geom_cylinder) then
@@ -111,17 +108,11 @@ contains
       call reject('rod_init', rod_err_tinit, fmt_r(t_init), status); return
     end if
 
-    ! Extreme but finite inputs may overflow while the derived quantities are built:
-    ! switch the traps off for the construction, check the results, restore the state.
-    call ieee_get_halting_mode(ieee_overflow, halt_o)
-    call ieee_get_halting_mode(ieee_invalid, halt_i)
-    call ieee_get_halting_mode(ieee_divide_by_zero, halt_z)
-    call ieee_get_flag(ieee_overflow, flag_o)
-    call ieee_get_flag(ieee_invalid, flag_i)
-    call ieee_get_flag(ieee_divide_by_zero, flag_z)
-    call ieee_set_halting_mode(ieee_overflow, .false.)
-    call ieee_set_halting_mode(ieee_invalid, .false.)
-    call ieee_set_halting_mode(ieee_divide_by_zero, .false.)
+    ! Extreme but finite inputs could overflow (or lose dr to underflow) while the derived quantities are
+    ! built. Reject them by magnitude BEFORE any such arithmetic; the floating-point environment is never touched.
+    if (.not. derived_in_range(geometry, n, radius, k, rho, cp, h)) then
+      call reject('rod_init', rod_err_cap, 'derived dr/cap/conductance/u out of range', status); return
+    end if
 
     rod%geometry = geometry
     rod%n = n
@@ -173,21 +164,6 @@ contains
     rod%g_b = rod%area * u
     rod%t = t_init
 
-    derived_ok = all(ieee_is_finite(rod%cap)) .and. all(ieee_is_finite(rod%g_e)) .and. &
-                 all(ieee_is_finite(rod%g_w)) .and. ieee_is_finite(rod%g_b) .and. &
-                 all(ieee_is_finite(rod%vol))
-    if (derived_ok) derived_ok = all(rod%cap > 0.0_dp)
-    if (.not. flag_o) call ieee_set_flag(ieee_overflow, .false.)
-    if (.not. flag_i) call ieee_set_flag(ieee_invalid, .false.)
-    if (.not. flag_z) call ieee_set_flag(ieee_divide_by_zero, .false.)
-    call ieee_set_halting_mode(ieee_overflow, halt_o)
-    call ieee_set_halting_mode(ieee_invalid, halt_i)
-    call ieee_set_halting_mode(ieee_divide_by_zero, halt_z)
-    if (.not. derived_ok) then
-      deallocate(rod%r_cell, rod%cap, rod%g_w, rod%g_e, rod%t, rod%vol)
-      rod%n = 0
-      call reject('rod_init', rod_err_cap, 'derived cap/conductance', status)
-    end if
   end subroutine rod_init
 
   !> Advance one time step dt with the theta method.
@@ -358,6 +334,65 @@ contains
   !-------------------------------------------------------------------
   ! validation helpers
   !-------------------------------------------------------------------
+
+  !> Magnitude pre-check for rod_init (all inputs already known to be finite, radius,k,rho,cp > 0, h >= 0, n >= 1).
+  !> Returns .false. if building dr, vol, cap, g_e, g_w, u or g_b could overflow, or if dr or cap(1) could
+  !> be subnormal/zero. Pure integer arithmetic on binary exponents, so it cannot itself raise an
+  !> exception and needs no change of the floating-point environment.
+  !> Notation: E(x) = exponent(x), i.e. 2^(E-1) <= x < 2^E.  U(.) is an exponent such that the quantity is
+  !> < 2^U, L(.) an exponent such that it is >= 2^L; constants 2*pi < 2^3.  Every intermediate of the
+  !> expressions in rod_init is bounded, in the order in which it is evaluated.  lim = maxexponent - 2
+  !> leaves a factor 4 of slack for the rounding of the last operation.
+  !>   dr = radius/n                : L(dr) = E(r)-1-E(n),  U(dr) = E(r)-E(n)+1; dr normal <=> L(dr) >= emin-1
+  !>   rf <= radius(1+eps)          : U(rf) = E(r)+1
+  !>   vol <= fac rf^(m+1)          : U(vol) = (m+1) U(rf) + 3m ;  vol(1) >= 2^((m+1) L(dr))
+  !>   cap = (rho cp) vol           : E(rho)+E(cp) <= lim and E(rho)+E(cp)+U(vol) <= lim ; cap(1) normal
+  !>   g = (fac k) rf^m / dr        : intermediate U = E(k)+3m+m U(rf), result U - L(dr); for n >= 2 also
+  !>                                  k, k/dr (slab) resp. (2 pi k) dr (cylinder) normal, so g > 0
+  !>   u = h/(1 + (h dr)/(2k))      : U(h dr) = E(h)+U(dr), quotient U(h dr)-E(k), u <= h
+  !>   g_b = area u                 : U = E(h) + m (E(r)+3)
+  pure function derived_in_range(geometry, n, radius, k, rho, cp, h) result(ok)
+    integer, intent(in) :: geometry, n
+    real(dp), intent(in) :: radius, k, rho, cp, h
+    logical :: ok
+    integer, parameter :: lim = maxexponent(1.0_dp) - 2
+    integer, parameter :: emin = minexponent(1.0_dp)
+    integer :: m, er, ek, erho, ecp, en, eh, l_dr, u_dr, u_rf, u_vol, l_vol1, u_int, u_hdr
+
+    m = geometry                         ! 0 = slab, 1 = cylinder
+    er = exponent(radius)
+    ek = exponent(k)
+    erho = exponent(rho)
+    ecp = exponent(cp)
+    en = exponent(real(n, dp))
+    l_dr = er - 1 - en
+    u_dr = er - en + 1
+    u_rf = er + 1
+    u_vol = (m + 1) * u_rf + 3 * m
+    l_vol1 = (m + 1) * l_dr
+    u_int = ek + 3 * m + m * u_rf
+
+    ok = er - en >= emin                                  ! dr >= tiny: no zero divisor, no lost dr
+    ok = ok .and. u_vol <= lim                            ! vol
+    ok = ok .and. erho + ecp <= lim .and. erho + ecp + u_vol <= lim   ! rho*cp, then cap
+    ! no intermediate may underflow either (a zero rho*cp or vol(1) would give cap = 0 whatever the other factor is)
+    ok = ok .and. erho + ecp - 2 >= emin .and. l_vol1 >= emin .and. erho + ecp - 2 + l_vol1 >= emin
+    ok = ok .and. u_int <= lim .and. u_int - l_dr <= lim  ! conductances: intermediate and result
+    if (n >= 2) then                                      ! conductances stay normal (no cell disconnected by underflow)
+      ok = ok .and. ek >= emin
+      if (m == 0) then
+        ok = ok .and. ek - u_dr >= emin                   ! k/dr
+      else
+        ok = ok .and. ek + 1 + l_dr >= emin               ! (2 pi k) rf with rf >= dr
+      end if
+    end if
+    if (h > 0.0_dp) then
+      eh = exponent(h)
+      u_hdr = eh + u_dr
+      ok = ok .and. u_hdr <= lim .and. ek + 1 <= lim .and. u_hdr - ek <= lim   ! h*dr, 2k, quotient
+      ok = ok .and. eh + m * (er + 3) <= lim                                    ! g_b = area*u
+    end if
+  end function derived_in_range
 
   !> True for a finite x > 0 (NaN and Inf give .false.; no comparison is done on a NaN).
   pure function is_positive(x) result(ok)

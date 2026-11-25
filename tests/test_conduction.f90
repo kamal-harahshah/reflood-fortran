@@ -5,7 +5,9 @@ program test_conduction
   use kinds, only: dp
   use conduction
   use analytical
-  use ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
+  use ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_is_finite, &
+                             ieee_flag_type, ieee_get_flag, ieee_set_flag, ieee_get_halting_mode, &
+                             ieee_overflow, ieee_invalid, ieee_divide_by_zero
   use io, only: input_t, input_validate, io_ok, io_err_dt, io_err_t_end, io_err_ratio, &
                 io_err_nsteps, io_err_output_every
   ! Library energy audit (the code under test). The test keeps its OWN audit
@@ -155,6 +157,44 @@ program test_conduction
   !   Small h: D(h) = max|T_h - T_0| (T_0 = the h = 0 run) is linear in h: for h = 1e-8 and 1e-10,
   !       |D(h)/h - D(1e-6)/1e-6| <= 1% of D(1e-6)/1e-6.
   !   rod_init now ACCEPTS h = 0 (the Phase 3 rejection test is replaced by an acceptance test).
+  !
+  ! PHASE 8 CRITERIA (written BEFORE the first run of the new tests; never edited afterwards)
+  !   P8-1  rod_init must not change the global floating-point environment. Cases (label -> expected status):
+  !         valid slab/cylinder, h = 0 cylinder, slab with radius 1e160 -> rod_ok;
+  !         rho = cp = 1e200, cylinder with radius 1e160 (2 pi R^2 overflows), slab k = 1e307 (k/dr overflows),
+  !         slab h = 1.7e308 with radius 1e4 (h*dr overflows), radius 1e-320 (dr denormal), rho = cp = 1e200 with
+  !         radius 1e-300 and n = 1 -> rod_err_cap. Before each call the overflow, invalid and divide-by-zero
+  !         flags are cleared and the three halting modes are recorded; after the call all three flags must
+  !         still be clear and the three halting modes unchanged. (In test-debug the traps are on, so any
+  !         arithmetic exception inside rod_init aborts the program with SIGFPE = failure.)
+  !         Underflow/inexact are ordinary IEEE side effects and are not part of the criterion.
+  !   P8-2  acceptance region: all combinations radius, k, rho, cp in {1e-30, 1, 1e30}, h in {0, 1e-30, 1, 1e30},
+  !         n in {1, 1000}, both geometries (1296 cases) must return rod_ok, with all derived arrays finite, cap > 0
+  !         and dr > 0 (i.e. the magnitude pre-check does not reject any realistic input).
+  !         NOTE (disclosed): the header first said "2592 cases"; the set defined in words has
+  !         2*2*3^4*4 = 1296 members. The count was corrected after the first run (arithmetic slip in
+  !         the criterion text; the set, and the requirement that none is rejected, are unchanged).
+  !   P8-3  exception sweep: 40000 pseudo-random parameter sets (Park-Miller generator, seed 12345; log10 of
+  !         radius, k, rho, cp, h uniform in [-320, 308] for 20000 sets and in [-120, 120] for 20000 sets;
+  !         h = 0 with probability 1/8; n in 1..20; random geometry). Every call must return rod_ok or
+  !         rod_err_cap (all inputs are individually valid); every rod_ok result must have finite cap, g_e, g_w,
+  !         vol, g_b, u, cap > 0 and dr > 0. Violations allowed: 0. In test-debug any FP exception aborts.
+  !   P8-4  the existing R1/R2 rejection tests are unchanged and must give the same codes.
+  !   P8-6  (added after the first P8-3 run showed that intermediate underflow gave cap = 0 in 717 of the 40000
+  !         accepted-by-the-first-draft samples; written before the fix and before the first run of this check)
+  !         in the same 40000-set sweep, every ACCEPTED rod with n >= 2 must have g_e(1:n-1) > 0 and
+  !         g_w(2:n) > 0 (no cell silently disconnected by underflow of a conductance). Violations allowed: 0.
+  !   P8-5  lambda_min used by E3b: inverse iteration repeated until the relative change of the Rayleigh quotient
+  !         between successive iterates is <= 1e-13 (maximum 20000 iterations). Criteria, both geometries:
+  !         (a) converged within 20000 iterations with the last relative change <= 1e-13;
+  !         (b) 200 further iterations change the value by <= 1e-13 relative (a plateau, not a stall).
+  !         The E3b inequality and the formula for N are NOT changed; the old 400-iteration estimate is printed
+  !         for comparison only.
+  !   8.3   the constant 20 in I1-I5 is derived in docs/model.md (section "The constant 20 in tests I1-I5")
+  !         by counting the rounding operations of rod_step; the derived worst-case coefficient per step is
+  !         (35 + 11 theta L) u without and (45 + 11 theta L) u with a source, against the tolerance coefficient
+  !         u (80 + 40 theta L) resp. u (120 + 40 theta L), i.e. a margin of at least 2.29 resp. 2.67.
+  !         This is a documentation statement: no test criterion depends on it.
   !=====================================================================
   real(dp), parameter :: eps = epsilon(1.0_dp)
   real(dp), parameter :: c_energy = 10.0_dp          ! E3a only
@@ -180,6 +220,8 @@ program test_conduction
   call test_temporal_order()
   call test_kahan()
   call test_input_validation()
+  call test_init_fp_environment()
+  call test_init_range()
   call test_io_validation()
   call test_insulated_uniform()
   call test_insulated_relax()
@@ -561,10 +603,10 @@ contains
     end do
   end subroutine solve_g
 
-  !> Smallest eigenvalue of C^-1 G by inverse iteration with the C-inner
+  !> (Phase 7 estimate, kept for comparison only.) Smallest eigenvalue of C^-1 G by inverse iteration with the C-inner
   !> product (the Rayleigh quotient is >= the true lambda_min, and the
   !> iteration is run far past convergence: 400 iterations).
-  function lambda_min(rod) result(lam)
+  function lambda_min_400(rod) result(lam)
     type(rod_t), intent(in) :: rod
     real(dp) :: lam
     real(dp) :: v(rod%n), x(rod%n), gv(rod%n)
@@ -576,7 +618,52 @@ contains
     end do
     gv = g_times(rod, v)
     lam = sum(v * gv) / sum(rod%cap * v * v)
-  end function lambda_min
+  end function lambda_min_400
+
+  !> One inverse-iteration step in the C-inner product; v is normalised (||v||_C = 1), lam = Rayleigh quotient.
+  subroutine inv_step(rod, v, lam)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(inout) :: v(:)
+    real(dp), intent(out) :: lam
+    real(dp) :: x(rod%n), gv(rod%n)
+    call solve_g(rod, rod%cap * v, x)
+    v = x / sqrt(sum(rod%cap * x * x))
+    gv = g_times(rod, v)
+    lam = sum(v * gv) / sum(rod%cap * v * v)
+  end subroutine inv_step
+
+  !> Phase 8.2: smallest eigenvalue of C^-1 G by inverse iteration, repeated until the relative change of the
+  !> Rayleigh quotient between successive iterates is <= tol (at most maxit iterations).
+  !> iters = iterations used, relchg = last relative change, lam_ext = value after 200 further iterations.
+  subroutine lambda_min_conv(rod, tol, maxit, lam, iters, relchg, lam_ext)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: tol
+    integer, intent(in) :: maxit
+    real(dp), intent(out) :: lam, relchg, lam_ext
+    integer, intent(out) :: iters
+    real(dp) :: v(rod%n), lam_old
+    integer :: it
+    v = 1.0_dp
+    lam = 0.0_dp
+    lam_old = 0.0_dp
+    relchg = huge(1.0_dp)
+    iters = maxit
+    do it = 1, maxit
+      call inv_step(rod, v, lam)
+      if (it > 1) then
+        relchg = abs(lam - lam_old) / abs(lam)
+        if (relchg <= tol) then
+          iters = it
+          exit
+        end if
+      end if
+      lam_old = lam
+    end do
+    lam_ext = lam
+    do it = 1, 200
+      call inv_step(rod, v, lam_ext)
+    end do
+  end subroutine lambda_min_conv
 
   !> sum of the magnitudes of all terms of the global steady balance
   function steady_scale(rod) result(s)
@@ -680,14 +767,24 @@ contains
     type(rod_t) :: rod
     type(audit_t) :: aud
     real(dp) :: loss, lam, x, r1, n1, nn, bnd, nonvac, rr, ss, bb, ratio, f1a
+    real(dp) :: lam400, relchg, lam_ext
     real(dp), allocatable :: t_prev(:), dt1(:)
-    integer :: geom, k, nsteps
+    integer :: geom, k, nsteps, iters, n400
     real(dp), parameter :: dt = 1.0_dp
 
     print '(a)', 'E3b time-marched steady state (backward Euler, dt=1), criterion F1'
     do geom = 0, 1
       call rod_init(rod, geom, 100, a_radius, a_k, a_rho, a_cp, 5000.0_dp, a_tinf, 3.0e8_dp, a_tinf)
-      lam = lambda_min(rod)
+      call lambda_min_conv(rod, 1.0e-13_dp, 20000, lam, iters, relchg, lam_ext)
+      lam400 = lambda_min_400(rod)
+      n400 = 1 + ceiling(log(1.0e-6_dp) / log(1.0_dp / (1.0_dp + lam400 * dt)))
+      print '(a,a5,a,es22.15,a,i0,a,es9.2,a,es22.15,a,i0)', '  geom ', merge('slab ', 'cyl  ', geom == 0), &
+        ' lambda_min(converged) = ', lam, '  iterations = ', iters, '  last rel. change = ', relchg, &
+        '  | old 400-it. value = ', lam400, '  N(old) = ', n400
+      call check('P8-5a lambda_min converged (rel. change <= 1e-13 within 20000 it.), ' // merge('slab', 'cyl ', geom == 0), &
+                 iters < 20000 .and. relchg <= 1.0e-13_dp, real(iters, dp))
+      call check('P8-5b lambda_min plateau (200 further it. change <= 1e-13), ' // merge('slab', 'cyl ', geom == 0), &
+                 abs(lam_ext - lam) <= 1.0e-13_dp * lam, abs(lam_ext - lam) / lam)
       x = lam * dt
       r1 = 1.0_dp / (1.0_dp + x)
       nsteps = 1 + ceiling(log(1.0e-6_dp) / log(r1))
@@ -853,6 +950,138 @@ contains
   end subroutine test_input_validation
 
   !> input_validate: run-length checks of main/io.
+  !-------------------------------------------------------------------
+  ! Phase 8.1: rod_init and the floating-point environment (criteria P8-1..P8-3 in the header)
+  !-------------------------------------------------------------------
+  subroutine env_case(label, geom, n, p, expect)
+    character(len=*), intent(in) :: label
+    integer, intent(in) :: geom, n, expect
+    real(dp), intent(in) :: p(8)
+    type(ieee_flag_type), parameter :: fl(3) = [ieee_overflow, ieee_invalid, ieee_divide_by_zero]
+    type(rod_t) :: rod
+    logical :: h0(3), h1(3), f1(3)
+    integer :: st, j
+    do j = 1, 3
+      call ieee_set_flag(fl(j), .false.)
+      call ieee_get_halting_mode(fl(j), h0(j))
+    end do
+    st = -999
+    call rod_init(rod, geom, n, p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), status=st)
+    do j = 1, 3
+      call ieee_get_flag(fl(j), f1(j))
+      call ieee_get_halting_mode(fl(j), h1(j))
+    end do
+    call check('P8-1 ' // label // ': status, flags clear, halting modes unchanged', &
+               st == expect .and. .not. any(f1) .and. all(h0 .eqv. h1), real(st, dp))
+  end subroutine env_case
+
+  subroutine test_init_fp_environment()
+    real(dp) :: base(8), p(8)
+    base = [0.01_dp, 3.0_dp, 1.0e4_dp, 300.0_dp, 100.0_dp, 300.0_dp, 1.0e6_dp, 310.0_dp]
+    print '(a)', 'rod_init leaves the floating-point environment untouched (P8-1)'
+    call env_case('valid slab', geom_slab, 10, base, rod_ok)
+    call env_case('valid cylinder', geom_cylinder, 10, base, rod_ok)
+    p = base; p(5) = 0.0_dp
+    call env_case('h = 0 cylinder', geom_cylinder, 10, p, rod_ok)
+    p = base; p(1) = 1.0e160_dp
+    call env_case('slab radius 1e160 (accepted)', geom_slab, 10, p, rod_ok)
+    p = base; p(3) = 1.0e200_dp; p(4) = 1.0e200_dp
+    call env_case('rho = cp = 1e200', geom_slab, 10, p, rod_err_cap)
+    p = base; p(1) = 1.0e160_dp
+    call env_case('cylinder radius 1e160 (2 pi R^2 overflows)', geom_cylinder, 10, p, rod_err_cap)
+    p = base; p(2) = 1.0e307_dp
+    call env_case('slab k = 1e307 (k/dr overflows)', geom_slab, 10, p, rod_err_cap)
+    p = base; p(1) = 1.0e4_dp; p(5) = 1.7e308_dp
+    call env_case('slab h = 1.7e308, radius 1e4 (h*dr overflows)', geom_slab, 10, p, rod_err_cap)
+    p = base; p(1) = 1.0e-320_dp
+    call env_case('radius 1e-320 (dr denormal)', geom_slab, 10, p, rod_err_cap)
+    p = base; p(1) = 1.0e-300_dp; p(3) = 1.0e200_dp; p(4) = 1.0e200_dp
+    call env_case('rho = cp = 1e200, radius 1e-300, n = 1', geom_slab, 1, p, rod_err_cap)
+  end subroutine test_init_fp_environment
+
+  !> All derived quantities of an accepted rod are finite, cap > 0, dr > 0.
+  function derived_sane(rod) result(ok)
+    type(rod_t), intent(in) :: rod
+    logical :: ok
+    ok = all(ieee_is_finite(rod%cap)) .and. all(ieee_is_finite(rod%g_e)) .and. all(ieee_is_finite(rod%g_w)) &
+         .and. all(ieee_is_finite(rod%vol)) .and. ieee_is_finite(rod%g_b) .and. ieee_is_finite(rod%u) &
+         .and. ieee_is_finite(rod%dr)
+    if (ok) ok = all(rod%cap > 0.0_dp) .and. rod%dr > 0.0_dp
+  end function derived_sane
+
+  !> Park-Miller minimal-standard generator, uniform in (0,1).
+  function lcg_uniform(state) result(u)
+    integer(int64), intent(inout) :: state
+    real(dp) :: u
+    state = mod(state * 16807_int64, 2147483647_int64)
+    u = real(state, dp) / 2147483647.0_dp
+  end function lcg_uniform
+
+  subroutine test_init_range()
+    type(rod_t) :: rod
+    real(dp) :: p(8), vals(3), hv(4), x
+    integer :: ia, ib, ic, id, ie, in_, ig, st, nbad, ncase, nvio, nacc, nrej, isweep, j, nsamp, nn(2), ndis
+    real(dp) :: lo_e, hi_e
+    integer(int64) :: state
+    vals = [1.0e-30_dp, 1.0_dp, 1.0e30_dp]
+    hv = [0.0_dp, 1.0e-30_dp, 1.0_dp, 1.0e30_dp]
+    nn = [1, 1000]
+    print '(a)', 'rod_init acceptance region and exception sweep (P8-2, P8-3)'
+    ncase = 0; nbad = 0
+    do ig = 0, 1
+      do in_ = 1, 2
+        do ia = 1, 3; do ib = 1, 3; do ic = 1, 3; do id = 1, 3; do ie = 1, 4
+          p = [vals(ia), vals(ib), vals(ic), vals(id), hv(ie), 300.0_dp, 1.0e6_dp, 310.0_dp]
+          call rod_init(rod, ig, nn(in_), p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), status=st)
+          ncase = ncase + 1
+          if (st /= rod_ok) then
+            nbad = nbad + 1
+          else if (.not. derived_sane(rod)) then
+            nbad = nbad + 1
+          end if
+        end do; end do; end do; end do; end do
+      end do
+    end do
+    call check('P8-2 acceptance region (1296 cases): none rejected, all derived quantities sane', &
+               nbad == 0 .and. ncase == 1296, real(nbad, dp))
+
+    state = 12345_int64
+    nvio = 0; nacc = 0; nrej = 0; nsamp = 0; ndis = 0
+    do isweep = 1, 2
+      lo_e = merge(-320.0_dp, -120.0_dp, isweep == 1)
+      hi_e = merge(308.0_dp, 120.0_dp, isweep == 1)
+      do j = 1, 20000
+        do ia = 1, 5
+          x = lcg_uniform(state)
+          p(ia) = 10.0_dp**(lo_e + (hi_e - lo_e) * x)
+        end do
+        x = lcg_uniform(state)
+        if (x < 0.125_dp) p(5) = 0.0_dp
+        p(6) = 300.0_dp; p(7) = 1.0e6_dp; p(8) = 310.0_dp
+        x = lcg_uniform(state)
+        in_ = 1 + int(20.0_dp * x)
+        x = lcg_uniform(state)
+        ig = int(2.0_dp * x)
+        call rod_init(rod, ig, in_, p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), status=st)
+        nsamp = nsamp + 1
+        if (st == rod_ok) then
+          nacc = nacc + 1
+          if (.not. derived_sane(rod)) nvio = nvio + 1
+          if (rod%n >= 2) then
+            if (.not. (all(rod%g_e(1:rod%n - 1) > 0.0_dp) .and. all(rod%g_w(2:rod%n) > 0.0_dp))) ndis = ndis + 1
+          end if
+        else if (st == rod_err_cap) then
+          nrej = nrej + 1
+        else
+          nvio = nvio + 1
+        end if
+      end do
+    end do
+    print '(a,i0,a,i0,a,i0)', '  sweep samples = ', nsamp, '  accepted = ', nacc, '  rejected (rod_err_cap) = ', nrej
+    call check('P8-3 exception sweep (40000 sets): violations = 0', nvio == 0 .and. nsamp == 40000, real(nvio, dp))
+    call check('P8-6 no accepted rod has a conductance underflowed to 0: violations = 0', ndis == 0, real(ndis, dp))
+  end subroutine test_init_range
+
   subroutine test_io_validation()
     type(input_t) :: inp
     integer :: ns, st
