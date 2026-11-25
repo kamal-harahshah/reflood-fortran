@@ -5,7 +5,7 @@ Modular Fortran code for reflood heat transfer, built in versions V1–V5
 model-development skills (closure models added as modules to an existing
 solver, as in TRACE) relevant to droplet behaviour in PWR reflood.
 
-**Status:** V1 implemented and verified against analytical solutions (see below, awaiting owner review). V2-V5 not started. No experimental validation yet.
+**Status:** V1 implemented and verified (analytical, eigenmode, energy-balance and stability tests; awaiting owner review). V2-V5 not started. No experimental validation yet.
 
 ## Environment (checked 2026-11-24, WSL2 Ubuntu)
 
@@ -21,11 +21,12 @@ solver, as in TRACE) relevant to droplet behaviour in PWR reflood.
 ## Build and run
 
 ```bash
-make          # release build (-O2, strict warnings, -std=f2018)
-make run      # build and run
-make test     # build and run all tests in tests/
-make debug    # clean + build with -fcheck=all, backtrace, FPE traps
-make clean    # remove build/
+make            # release build (-O2 -ffp-contract=off, strict warnings, -std=f2018)
+make run        # build and run
+make test       # build and run all tests in tests/ (release flags)
+make test-debug # clean, then build and run all tests with -fcheck=all, backtrace and FPE traps
+make debug      # clean + build the program with the debug flags
+make clean      # remove build/
 ```
 
 Run a case (output goes to `results/`) and plot:
@@ -43,10 +44,17 @@ Equations and sources: `docs/model.md`.
 
 ![V1 verification](docs/figures/v1_verification.png)
 
-Verification (all pass, `make test`): transient slab vs the classical series
+Verification (all pass, `make test` and `make test-debug`): transient slab vs the classical series
 (error <= 3e-6), steady cylinder with generation (2e-5), spatial order 2.00,
-temporal order 1 / 1 / 2, energy balance closed to ~1e-12, explicit stability
-limit reproduced. This is *verification* only; no validation against data.
+temporal order 1 / 1 / 2, explicit stability limit reproduced, insulated-rod
+(h = 0) analytical and eigenmode tests, stability and monotonicity tests.
+Energy balance: the residual R = dE - (Q_gen - Q_loss) is checked against a derived
+rounding-error bound with no tunable constant (`docs/model.md`); it passed on a
+252-case pre-registered grid with |R|/bound <= 0.12 and in the tests with
+|R|/bound <= 5.4e-2 (the earlier "~1e-12" statement was only a typical relative size
+of R and is not a criterion). The energy tests cannot detect consistent errors in
+conductance or heat capacity; the analytical and eigenmode tests do.
+This is *verification* only; no validation against data.
 
 ## Layout
 
@@ -57,4 +65,4 @@ assumptions · `learning/` exercises · `LEARNING_LOG.md` session record.
 
 ## Assumptions and limitations
 
-V1: constant properties, uniform source, fixed h and T_inf, uniform grid, no cladding/gap. Cylinder transient not compared to a Bessel-series solution.
+V1: constant properties, uniform source, uniform grid, no cladding/gap. h and T_inf are fixed at initialisation (time-dependent values are V2 work). Cylinder transient with h > 0 has no analytical reference (only the insulated cylinder is checked against a Bessel-mode solution).
