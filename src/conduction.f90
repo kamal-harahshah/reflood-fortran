@@ -30,7 +30,7 @@ module conduction
   integer, parameter, public :: rod_err_k = 4         !< k not finite or <= 0
   integer, parameter, public :: rod_err_rho = 5       !< rho not finite or <= 0
   integer, parameter, public :: rod_err_cp = 6        !< cp not finite or <= 0
-  integer, parameter, public :: rod_err_h = 7         !< h not finite or <= 0 (h = 0 unsupported until Phase 4)
+  integer, parameter, public :: rod_err_h = 7         !< h not finite or < 0 (h = 0 is allowed: insulated surface)
   integer, parameter, public :: rod_err_tinf = 8      !< t_inf not finite
   integer, parameter, public :: rod_err_qvol = 9      !< qvol not finite
   integer, parameter, public :: rod_err_tinit = 10    !< t_init not finite
@@ -50,6 +50,10 @@ module conduction
     real(dp) :: t_inf = 0.0_dp  !< fluid temperature [K]
     real(dp) :: qvol = 0.0_dp   !< volumetric heat source [W/m3]
     real(dp) :: g_b = 0.0_dp    !< cell-n-to-fluid conductance [W/K]
+    real(dp) :: fac = 1.0_dp    !< geometric factor: 1 (slab) or 2*pi (cylinder, per metre)
+    real(dp) :: dr = 0.0_dp     !< cell width [m]
+    real(dp) :: area = 0.0_dp   !< surface area at r = R: fac (slab) or fac*radius (cylinder)
+    real(dp) :: u = 0.0_dp      !< overall surface conductance h/(1 + h dr/(2k)) [W/m2/K]; 0 for h = 0
     real(dp), allocatable :: r_cell(:)  !< cell-centre radius
     real(dp), allocatable :: cap(:)     !< heat capacity of each cell [J/K]
     real(dp), allocatable :: g_w(:)     !< conductance to west neighbour [W/K]
@@ -94,7 +98,7 @@ contains
     if (.not. is_positive(cp)) then
       call reject('rod_init', rod_err_cp, fmt_r(cp), status); return
     end if
-    if (.not. is_positive(h)) then
+    if (.not. is_nonnegative(h)) then
       call reject('rod_init', rod_err_h, fmt_r(h), status); return
     end if
     if (.not. ieee_is_finite(t_inf)) then
@@ -154,9 +158,19 @@ contains
       end if
     end do
 
-    ! half-cell conduction in series with surface convection
-    u = 1.0_dp / (0.5_dp * dr / k + 1.0_dp / h)
-    rod%g_b = fac * radius**m * u
+    ! half-cell conduction in series with surface convection:
+    ! u = 1/(dr/(2k) + 1/h) = h/(1 + h dr/(2k)); u = 0 (insulated) for h = 0
+    u = h / (1.0_dp + h * dr / (2.0_dp * k))
+    select case (geometry)
+    case (geom_slab)
+      rod%area = fac
+    case (geom_cylinder)
+      rod%area = fac * radius
+    end select
+    rod%fac = fac
+    rod%dr = dr
+    rod%u = u
+    rod%g_b = rod%area * u
     rod%t = t_init
 
     derived_ok = all(ieee_is_finite(rod%cap)) .and. all(ieee_is_finite(rod%g_e)) .and. &
@@ -298,16 +312,12 @@ contains
     dtmax = 2.0_dp / (lam * (1.0_dp - 2.0_dp * theta))
   end function rod_max_stable_dt
 
-  !> Surface temperature from the flux balance h (Ts - T_inf) = g_b/A (T_n - T_inf).
+  !> Surface temperature from the flux balance u (T_n - T_inf) = h (Ts - T_inf) = k (T_n - Ts)/(dr/2):
+  !> Ts = T_n - (u dr/(2k)) (T_n - T_inf).  For h = 0 (u = 0) this is exactly T_n.
   pure function rod_surface_temperature(rod) result(ts)
     type(rod_t), intent(in) :: rod
     real(dp) :: ts
-    real(dp) :: fac, area, u
-    fac = 1.0_dp
-    if (rod%geometry == geom_cylinder) fac = 2.0_dp * pi
-    area = fac * rod%radius**rod%geometry
-    u = rod%g_b / area
-    ts = rod%t_inf + (u / rod%h) * (rod%t(rod%n) - rod%t_inf)
+    ts = rod%t(rod%n) - (rod%u * rod%dr / (2.0_dp * rod%k)) * (rod%t(rod%n) - rod%t_inf)
   end function rod_surface_temperature
 
   !-------------------------------------------------------------------
@@ -321,6 +331,14 @@ contains
     ok = .false.
     if (ieee_is_finite(x)) ok = x > 0.0_dp
   end function is_positive
+
+  !> True for a finite x >= 0.
+  pure function is_nonnegative(x) result(ok)
+    real(dp), intent(in) :: x
+    logical :: ok
+    ok = .false.
+    if (ieee_is_finite(x)) ok = x >= 0.0_dp
+  end function is_nonnegative
 
   !> True for a finite x with 0 <= x <= 1.
   pure function is_unit_interval(x) result(ok)
@@ -354,7 +372,7 @@ contains
     case (rod_err_k);        text = 'k must be finite and > 0'
     case (rod_err_rho);      text = 'rho must be finite and > 0'
     case (rod_err_cp);       text = 'cp must be finite and > 0'
-    case (rod_err_h);        text = 'h must be finite and > 0'
+    case (rod_err_h);        text = 'h must be finite and >= 0'
     case (rod_err_tinf);     text = 't_inf must be finite'
     case (rod_err_qvol);     text = 'qvol must be finite'
     case (rod_err_tinit);    text = 't_init must be finite'

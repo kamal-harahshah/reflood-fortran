@@ -86,7 +86,47 @@ program test_conduction
   !   untouched. Accepted boundary values: theta = 0, theta = 1, n = 1. NaN/Inf are rejected.
   !   An n = 1 run must satisfy the frozen energy bound (ratio <= 1; the 0.5 n term of the
   !   bound was derived for n >= 2, so this is a test of the bound, not an assumption).
-  !   rod_init currently rejects h = 0 (unsupported until Phase 4).
+  !   (Phase 3 rejected h = 0; since Phase 4 it is accepted.)
+  !
+  ! INSULATED / h = 0 TESTS (Phase 4). Criteria fixed before the implementation exists.
+  !   Common error model (derivation): with h = 0 the matrix A = cap/dt + theta*G has row sums
+  !   cap/dt, so A^-1 >= 0 and A^-1 (cap/dt) = 1. If the explicit matrix B = cap/dt - (1-theta) G is
+  !   entrywise >= 0, i.e. (1-theta)*L <= 2 (L = lambda_G*dt), then B 1 = cap/dt and
+  !   ||A^-1 B||_inf <= 1, so the error of a uniform state obeys e_(k+1) = A^-1 (B e_k + rho_k),
+  !   |rho_j| <= c_b*eps*((|A||T'|)_j + (|B||T|)_j [+ |s_j|]), c_b = 20 (the F1 value 10 doubled
+  !   to cover the extra roundings of the explicit part). Using (|A| 1)_j = cap_j/dt + 2 theta (g_e+g_w)_j,
+  !   (|B| 1)_j = cap_j/dt and (g_e+g_w)_j <= lambda_G cap_j/2:
+  !     |rho_j| dt/cap_j <= 20 eps Tmax (2 + theta L)                 (no source)
+  !     |rho_j| dt/cap_j <= 20 eps Tmax (3 + theta L)                 (uniform source, |s_j| dt/cap_j <= Tmax)
+  !   and after N steps  max_i |T_i - T_exact,i| <= N*20*eps*Tmax*(2 or 3 + theta L)  (+ 4 eps Tmax for the
+  !   evaluation of the exact value). All insulated cases below satisfy (1-theta) L <= 2.
+  !   I1  uniform T, no source: max|T - T0| <= N*20*eps*T0*(2+theta L) and loss == 0 exactly (g_b = 0).
+  !   I2  non-uniform T, no source, theta = 1, dt = 1, N = 100: max|T - T_mean| <= decay + rounding,
+  !       decay = r1^N ||T0 - T_mean||_C / sqrt(min cap), r1 = 1/(1+lambda_2 dt), lambda_2 = smallest NONZERO
+  !       eigenvalue of C^-1 G (shifted, deflated inverse iteration, 400 iterations),
+  !       rounding = N*20*eps*Tmax*(2+L) + 2 eps Tmax; and the frozen energy bound must hold (ratio <= 1).
+  !   I3  uniform T with source: |T - (T0 + qvol t/(rho cp))| <= (N*20*(3+theta L) + 4) eps Tmax, loss == 0.
+  !   I4  non-uniform with source minus the same run without source equals qvol t/(rho cp) uniformly:
+  !       tolerance 2*(N*20*(3+theta L) + 4) eps Tmax (two independent runs).
+  !   I5  insulated slab, T_i = Tm + A cos(pi x_i/R) with x_i the cell centres (an EXACT eigenvector of the
+  !       discrete operator, eigenvalue lambda_d = (4 alpha/dr^2) sin^2(pi dr/(2R))):
+  !       (i) the numerical result equals Tm + A g^N v_i, g = (1-(1-theta)x)/(1+theta x), x = lambda_d dt,
+  !           to (N*20*(2+theta L) + 2N + 10) eps (Tm+A); temporal order against exp(-lambda_d t) is 1, 1, 2
+  !           (windows [0.9,1.2], [0.9,1.2], [1.8,2.3] on the finest pair of dt, dt0/2^j, j = 0..2);
+  !       (ii) against the continuous solution Tm + A exp(-alpha pi^2 t/R^2) cos(pi x/R): spatial order on
+  !           n = 10, 20, 40, 80 with Crank-Nicolson and a tiny dt, finest pair in [1.9, 2.1].
+  !   I6  insulated cylinder, T = Tm + A J0(zeta r/R), zeta = first positive root of J1 (bisection on the
+  !       intrinsic bessel_j1): spatial order, finest pair, in [1.8, 2.3] (Crank-Nicolson, tiny dt).
+  !       I6 covers ONLY the insulated cylinder: the transient cylinder with h > 0 still has no
+  !       analytical reference (open gap C8).
+  !   B7  surface temperature ts = T_n - (u dr/(2k)) (T_n - t_inf): h = 0 gives ts == T_n bitwise, no NaN;
+  !       h = 1e12 gives |ts - t_inf| <= 2|T_n - t_inf|/beta + 4 eps max(|T_n|,|t_inf|), beta = h dr/(2k);
+  !       intermediate h (unit rod, T_n = 1, t_inf = 0): |u (T_n - t_inf) - h (ts - t_inf)| <= 1e-14 u|T_n - t_inf|.
+  !   B8  old u, ts formulas versus new ones, h > 0: |g_b,new/g_b,old - 1| <= 1e-14 and
+  !       |ts_new - ts_old| <= 1e-14 max(|T_n|,|t_inf|), over h in {1e-3..1e6}, k, dr, both geometries.
+  !   Small h: D(h) = max|T_h - T_0| (T_0 = the h = 0 run) is linear in h: for h = 1e-8 and 1e-10,
+  !       |D(h)/h - D(1e-6)/1e-6| <= 1% of D(1e-6)/1e-6.
+  !   rod_init now ACCEPTS h = 0 (the Phase 3 rejection test is replaced by an acceptance test).
   !=====================================================================
   real(dp), parameter :: eps = epsilon(1.0_dp)
   real(dp), parameter :: c_energy = 10.0_dp          ! E3a only
@@ -113,6 +153,12 @@ program test_conduction
   call test_kahan()
   call test_input_validation()
   call test_io_validation()
+  call test_insulated_uniform()
+  call test_insulated_relax()
+  call test_insulated_slab_mode()
+  call test_insulated_cylinder_mode()
+  call test_surface_temperature()
+  call test_small_h()
   call test_energy_audit()
   call test_steady_direct()
   call test_steady_march()
@@ -695,11 +741,12 @@ contains
     call try_init('n=0', geom_slab, 0, base, rod_err_n)
     call try_init('n=-3', geom_slab, -3, base, rod_err_n)
 
-    ! strictly positive parameters: radius, k, rho, cp, h (h = 0 unsupported in Phase 3)
+    ! strictly positive parameters: radius, k, rho, cp; h is >= 0 (h = 0 accepted since Phase 4)
     bad_pos = [0.0_dp, -1.0_dp, nan, inf, -inf]
     expect_pos = [rod_err_radius, rod_err_k, rod_err_rho, rod_err_cp, rod_err_h]
     do i = 1, 5
       do j = 1, 5
+        if (i == 5 .and. j == 1) cycle          ! h = 0 is legal
         p = base
         p(i) = bad_pos(j)
         call try_init(trim(pname(i)) // ' bad value #' // char(ichar('0') + j), geom_slab, 10, p, expect_pos(i))
@@ -715,6 +762,9 @@ contains
         call try_init(trim(pname(i)) // ' bad value #' // char(ichar('0') + j), geom_cylinder, 10, p, expect_fin(i - 5))
       end do
     end do
+    p = base; p(5) = 0.0_dp
+    call try_init('h = 0 accepted (slab)', geom_slab, 10, p, rod_ok)
+    call try_init('h = 0 accepted (cylinder)', geom_cylinder, 10, p, rod_ok)
     ! negative t_inf, qvol, t_init are legal numbers
     p = base; p(6) = -50.0_dp; p(7) = -1.0e6_dp; p(8) = -10.0_dp
     call try_init('negative t_inf, qvol, t_init accepted', geom_slab, 10, p, rod_ok)
@@ -833,6 +883,373 @@ contains
     call input_validate(inp, ns, status=st)
     call check('output_every = 1 boundary accepted', st == io_ok .and. ns == 10, real(ns, dp))
   end subroutine test_io_validation
+
+
+  !-------------------------------------------------------------------
+  ! Phase 4 helpers
+  !-------------------------------------------------------------------
+  !> dt for a target L = lambda_G*dt.
+  function dt_for_l(rod, l) result(dt)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: l
+    real(dp) :: dt
+    dt = l / (2.0_dp / rod_max_stable_dt(rod, 0.0_dp))
+  end function dt_for_l
+
+  function lbl(prefix, geom, theta, l) result(str)
+    character(len=*), intent(in) :: prefix
+    integer, intent(in) :: geom
+    real(dp), intent(in) :: theta, l
+    character(len=80) :: str
+    write(str, '(a,a,a,f4.2,a,es8.1)') prefix, merge(' slab', ' cyl ', geom == 0), ' theta=', theta, ' L=', l
+  end function lbl
+
+  !> I1 and I3: insulated rod, uniform T, without and with a uniform source.
+  subroutine test_insulated_uniform()
+    integer :: geom, ic, k, ns
+    real(dp) :: thc(5), lc(5), theta, dt, loss, maxdev, maxloss, t0, tex, tmax, tol, lam, qv
+    type(rod_t) :: rod
+    integer, parameter :: nsteps = 200
+    thc = [0.0_dp, 0.5_dp, 0.5_dp, 1.0_dp, 1.0_dp]
+    lc  = [1.9_dp, 0.1_dp, 3.9_dp, 1.0e-2_dp, 1.0e3_dp]
+    t0 = 400.0_dp
+    qv = 1.0e8_dp
+    print '(a)', 'I1/I3 insulated rod (h = 0), uniform temperature, without / with uniform source'
+    do ns = 1, 2
+      do geom = 0, 1
+        do ic = 1, 5
+          theta = thc(ic)
+          call rod_init(rod, geom, 50, a_radius, a_k, a_rho, a_cp, 0.0_dp, 1.0e3_dp, &
+                        merge(0.0_dp, qv, ns == 1), t0)
+          dt = dt_for_l(rod, lc(ic))
+          lam = 2.0_dp / rod_max_stable_dt(rod, 0.0_dp)
+          maxloss = 0.0_dp
+          do k = 1, nsteps
+            call rod_step(rod, dt, theta, loss)
+            if (abs(loss) > maxloss) maxloss = abs(loss)
+          end do
+          tex = t0 + rod%qvol * (real(nsteps, dp) * dt) / (a_rho * a_cp)
+          tmax = max(t0, tex)
+          maxdev = maxval(abs(rod%t - tex))
+          if (ns == 1) then
+            tol = real(nsteps, dp) * 20.0_dp * eps * tmax * (2.0_dp + theta * lam * dt)
+          else
+            tol = (real(nsteps, dp) * 20.0_dp * (3.0_dp + theta * lam * dt) + 4.0_dp) * eps * tmax
+          end if
+          call check(trim(lbl(merge('I1', 'I3', ns == 1), geom, theta, lc(ic))) // ' max|T-Texact|/tol', &
+                     maxdev <= tol .and. .not. (maxloss > 0.0_dp), maxdev / tol)
+        end do
+      end do
+    end do
+  end subroutine test_insulated_uniform
+
+  !> Smallest nonzero eigenvalue lambda_2 of C^-1 G of an insulated rod: inverse iteration on
+  !> (G + sigma C), deflating the uniform mode at every iteration (400 iterations).
+  function lambda_two(rod) result(lam)
+    type(rod_t), intent(in) :: rod
+    real(dp) :: lam
+    real(dp) :: v(rod%n), x(rod%n), gv(rod%n), sigma, c(rod%n), d(rod%n), di, lo, w
+    integer :: it, i, n
+    n = rod%n
+    sigma = 1.0e-2_dp
+    do i = 1, n
+      v(i) = cos(2.3_dp * real(i, dp)) + 0.3_dp * sin(7.1_dp * real(i, dp))
+    end do
+    do it = 1, 400
+      v = v - sum(rod%cap * v) / sum(rod%cap)
+      ! solve (G + sigma C) x = C v with an independent Thomas
+      di = rod%g_e(1) + rod%g_w(1) + sigma * rod%cap(1)
+      c(1) = -rod%g_e(1) / di
+      d(1) = rod%cap(1) * v(1) / di
+      do i = 2, n
+        di = rod%g_e(i) + rod%g_w(i) + sigma * rod%cap(i)
+        if (i == n) di = di + rod%g_b
+        lo = -rod%g_w(i)
+        w = di - lo * c(i - 1)
+        c(i) = -rod%g_e(i) / w
+        d(i) = (rod%cap(i) * v(i) - lo * d(i - 1)) / w
+      end do
+      x(n) = d(n)
+      do i = n - 1, 1, -1
+        x(i) = d(i) - c(i) * x(i + 1)
+      end do
+      x = x - sum(rod%cap * x) / sum(rod%cap)
+      v = x / sqrt(sum(rod%cap * x * x))
+    end do
+    gv = g_times(rod, v)
+    lam = sum(v * gv) / sum(rod%cap * v * v)
+  end function lambda_two
+
+  !> I2 and I4: insulated rod relaxing from a non-uniform state.
+  subroutine test_insulated_relax()
+    integer, parameter :: n = 50, nsteps = 100
+    integer :: geom, i, k, ic
+    type(rod_t) :: ra, rb
+    type(audit_t) :: aud
+    real(dp) :: t0(n), tmean, loss, dt, lam2, r1, e0, decay, tmax, tol, dev, lam, l, ss, bb, rr, ratio
+    real(dp) :: thc(3), lc(3), theta, tex_shift
+    real(dp), parameter :: qv = 1.0e8_dp
+    do i = 1, n
+      t0(i) = 350.0_dp + 50.0_dp * cos(2.3_dp * real(i, dp)) + 20.0_dp * sin(5.1_dp * real(i, dp))
+    end do
+    print '(a)', 'I2 insulated, non-uniform, no source, theta = 1, dt = 1, 100 steps -> uniform mean temperature'
+    do geom = 0, 1
+      call rod_init(ra, geom, n, a_radius, a_k, a_rho, a_cp, 0.0_dp, 1.0e3_dp, 0.0_dp, 300.0_dp)
+      ra%t = t0
+      tmean = ksum(ra%cap * t0) / ksum(ra%cap)
+      lam2 = lambda_two(ra)
+      r1 = 1.0_dp / (1.0_dp + lam2 * 1.0_dp)
+      e0 = norm_c(ra, t0 - tmean)
+      tmax = maxval(t0)
+      lam = 2.0_dp / rod_max_stable_dt(ra, 0.0_dp)
+      call audit_start(aud, ra, 1.0_dp)
+      do k = 1, nsteps
+        call rod_step(ra, 1.0_dp, 1.0_dp, loss)
+        call audit_step(aud, ra, 1.0_dp, loss)
+      end do
+      decay = r1**nsteps * e0 / sqrt(minval(ra%cap))
+      tol = decay + real(nsteps, dp) * 20.0_dp * eps * tmax * (2.0_dp + lam) + 2.0_dp * eps * tmax
+      dev = maxval(abs(ra%t - tmean))
+      call audit_result(aud, ra, rr, ss, bb, ratio)
+      print '(a,a5,a,es10.3,a,es10.3,a,es10.3,a,es10.3)', '  geom ', merge('slab ', 'cyl  ', geom == 0), &
+        ' lambda_2 = ', lam2, '  max|T-Tmean| = ', dev, '  tol = ', tol, '  energy ratio = ', ratio
+      call check('I2 relaxation to the mean, ' // merge('slab', 'cyl ', geom == 0), dev <= tol, dev / tol)
+      call check('I2 energy conserved under the frozen bound, ' // merge('slab', 'cyl ', geom == 0), ratio <= 1.0_dp, ratio)
+    end do
+
+    print '(a)', 'I4 insulated, non-uniform, with source = run without source + qvol t/(rho cp)'
+    thc = [0.0_dp, 0.5_dp, 1.0_dp]
+    lc = [1.9_dp, 3.9_dp, 50.0_dp]
+    do geom = 0, 1
+      do ic = 1, 3
+        theta = thc(ic)
+        call rod_init(ra, geom, n, a_radius, a_k, a_rho, a_cp, 0.0_dp, 1.0e3_dp, 0.0_dp, 300.0_dp)
+        call rod_init(rb, geom, n, a_radius, a_k, a_rho, a_cp, 0.0_dp, 1.0e3_dp, qv, 300.0_dp)
+        ra%t = t0
+        rb%t = t0
+        dt = dt_for_l(ra, lc(ic))
+        lam = 2.0_dp / rod_max_stable_dt(ra, 0.0_dp)
+        l = lam * dt
+        do k = 1, nsteps
+          call rod_step(ra, dt, theta, loss)
+          call rod_step(rb, dt, theta, loss)
+        end do
+        tex_shift = qv * (real(nsteps, dp) * dt) / (a_rho * a_cp)
+        tmax = maxval(rb%t)
+        dev = maxval(abs(rb%t - ra%t - tex_shift))
+        tol = 2.0_dp * (real(nsteps, dp) * 20.0_dp * (3.0_dp + theta * l) + 4.0_dp) * eps * tmax
+        call check(trim(lbl('I4', geom, theta, lc(ic))) // ' max|dT - qt/(rho cp)|/tol', dev <= tol, dev / tol)
+      end do
+    end do
+  end subroutine test_insulated_relax
+
+  !> I5: insulated slab, cosine mode.
+  subroutine test_insulated_slab_mode()
+    integer :: i, k, ith, n, nsteps
+    type(rod_t) :: rod
+    real(dp) :: theta, dt, x, g, lam_d, a, tm, t_end, dr, loss, err, tol, e(3), p, lam, tmax
+    real(dp), allocatable :: tref(:), v(:), tcont(:)
+    real(dp), parameter :: pi_ = 3.14159265358979323846_dp
+    character(len=16) :: nm
+    real(dp) :: lo_p(3), hi_p(3)
+    tm = 2.0_dp; a = 1.0_dp
+    lo_p = [0.9_dp, 0.9_dp, 1.8_dp]
+    hi_p = [1.2_dp, 1.2_dp, 2.3_dp]
+    n = 40
+    t_end = 0.192_dp
+    print '(a)', 'I5 insulated slab, T = Tm + A cos(pi x/R): discrete-eigenvalue reference (temporal part isolated)'
+    do ith = 1, 3
+      select case (ith)
+      case (1); theta = 0.0_dp; nm = 'explicit'
+      case (2); theta = 1.0_dp; nm = 'implicit'
+      case default; theta = 0.5_dp; nm = 'Crank-Nicolson'
+      end select
+      do k = 1, 3
+        dt = 2.4e-4_dp / 2.0_dp**(k - 1)
+        nsteps = nint(t_end / dt)
+        call rod_init(rod, geom_slab, n, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp)
+        dr = 1.0_dp / real(n, dp)
+        allocate(v(n), tref(n))
+        v = cos(pi_ * rod%r_cell)
+        rod%t = tm + a * v
+        do i = 1, nsteps
+          call rod_step(rod, dt, theta, loss)
+        end do
+        lam_d = 4.0_dp / dr**2 * sin(pi_ * dr / 2.0_dp)**2
+        tref = tm + a * exp(-lam_d * real(nsteps, dp) * dt) * v
+        e(k) = maxval(abs(rod%t - tref))
+        if (k == 1) then
+          ! (i) exact amplification factor
+          x = lam_d * dt
+          g = (1.0_dp - (1.0_dp - theta) * x) / (1.0_dp + theta * x)
+          tref = tm + a * g**nsteps * v
+          err = maxval(abs(rod%t - tref))
+          lam = 2.0_dp / rod_max_stable_dt(rod, 0.0_dp)
+          tmax = tm + a
+          tol = (real(nsteps, dp) * 20.0_dp * (2.0_dp + theta * lam * dt) + 2.0_dp * real(nsteps, dp) + 10.0_dp) * eps * tmax
+          call check('I5(i) ' // trim(nm) // ': numerical = Tm + A g^N v (round-off only), err/tol', err <= tol, err / tol)
+        end if
+        deallocate(v, tref)
+      end do
+      p = order(e(2), e(3))
+      call check('I5 temporal order ' // trim(nm) // ' (vs exp(-lambda_d t)), finest pair', &
+                 p > lo_p(ith) .and. p < hi_p(ith), p)
+    end do
+
+    print '(a)', 'I5(ii) spatial order against the continuous solution (Crank-Nicolson, dt = 1e-5, t = 0.1)'
+    block
+      real(dp) :: es(4)
+      integer :: nn
+      do i = 1, 4
+        nn = 10 * 2**(i - 1)
+        call rod_init(rod, geom_slab, nn, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp)
+        rod%t = tm + a * cos(pi_ * rod%r_cell)
+        dt = 1.0e-5_dp
+        nsteps = nint(0.1_dp / dt)
+        do k = 1, nsteps
+          call rod_step(rod, dt, 0.5_dp, loss)
+        end do
+        tcont = tm + a * exp(-pi_**2 * real(nsteps, dp) * dt) * cos(pi_ * rod%r_cell)
+        es(i) = maxval(abs(rod%t - tcont))
+        print '(a,i4,a,es11.4)', '   n = ', nn, '  max error = ', es(i)
+      end do
+      p = order(es(3), es(4))
+      call check('I5(ii) spatial order vs continuous solution, finest pair in [1.9, 2.1]', p > 1.9_dp .and. p < 2.1_dp, p)
+    end block
+  end subroutine test_insulated_slab_mode
+
+  !> I6: insulated cylinder, J0 mode (analytical formulas live here, not in analytical.f90).
+  subroutine test_insulated_cylinder_mode()
+    integer :: i, k, nn, nsteps
+    type(rod_t) :: rod
+    real(dp) :: lo, hi, mid, zeta, es(4), dt, loss, p, tm, a
+    real(dp), allocatable :: tcont(:)
+    tm = 2.0_dp; a = 1.0_dp
+    lo = 3.0_dp; hi = 4.5_dp                      ! J1(3) > 0 > J1(4.5)
+    do i = 1, 200
+      mid = 0.5_dp * (lo + hi)
+      if (bessel_j1(mid) > 0.0_dp) then
+        lo = mid
+      else
+        hi = mid
+      end if
+    end do
+    zeta = 0.5_dp * (lo + hi)
+    call check('I6 first positive root of J1 (3.8317...), |zeta - 3.8317059702| ', abs(zeta - 3.8317059702_dp) < 1.0e-9_dp, &
+               abs(zeta - 3.8317059702_dp))
+    print '(a)', 'I6 insulated cylinder, T = Tm + A J0(zeta r/R) (Crank-Nicolson, dt = 1e-5, t = 0.05); ' // &
+                 'covers ONLY the insulated cylinder (gap C8: transient cylinder with h > 0 has no reference)'
+    do i = 1, 4
+      nn = 10 * 2**(i - 1)
+      call rod_init(rod, geom_cylinder, nn, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp)
+      do k = 1, nn
+        rod%t(k) = tm + a * bessel_j0(zeta * rod%r_cell(k))
+      end do
+      dt = 1.0e-5_dp
+      nsteps = nint(0.05_dp / dt)
+      do k = 1, nsteps
+        call rod_step(rod, dt, 0.5_dp, loss)
+      end do
+      allocate(tcont(nn))
+      do k = 1, nn
+        tcont(k) = tm + a * exp(-zeta**2 * real(nsteps, dp) * dt) * bessel_j0(zeta * rod%r_cell(k))
+      end do
+      es(i) = maxval(abs(rod%t - tcont))
+      deallocate(tcont)
+      print '(a,i4,a,es11.4)', '   n = ', nn, '  max error = ', es(i)
+    end do
+    p = order(es(3), es(4))
+    call check('I6 spatial order vs J0 solution, finest pair in [1.8, 2.3]', p > 1.8_dp .and. p < 2.3_dp, p)
+  end subroutine test_insulated_cylinder_mode
+
+  !> B7 and B8: surface temperature and regression against the old formulas.
+  subroutine test_surface_temperature()
+    type(rod_t) :: rod
+    real(dp) :: ts, beta, tn, tinf, area, u_old, g_old, ts_old, e_flux, hh(4), worst_g, worst_ts, fac, dr, kk(3)
+    integer :: geom, i, j, n
+    real(dp), parameter :: pi_ = 3.14159265358979323846_dp
+    ! B7
+    do geom = 0, 1
+      call rod_init(rod, geom, 20, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 5.0_dp, 0.0_dp, 7.0_dp)
+      rod%t(20) = 7.25_dp
+      ts = rod_surface_temperature(rod)
+      call check('B7 h = 0: ts == T_n bitwise, no NaN, ' // merge('slab', 'cyl ', geom == 0), &
+                 same_bits(ts, rod%t(20)), ts)
+      call rod_init(rod, geom, 20, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 1.0e12_dp, 5.0_dp, 0.0_dp, 7.0_dp)
+      ts = rod_surface_temperature(rod)
+      tn = rod%t(20); tinf = rod%t_inf
+      beta = rod%h * rod%dr / (2.0_dp * rod%k)
+      call check('B7 h = 1e12: ts -> t_inf, ' // merge('slab', 'cyl ', geom == 0), &
+                 abs(ts - tinf) <= 2.0_dp * abs(tn - tinf) / beta + 4.0_dp * eps * max(abs(tn), abs(tinf)), &
+                 abs(ts - tinf))
+      hh = [0.1_dp, 1.0_dp, 10.0_dp, 100.0_dp]
+      do i = 1, 4
+        call rod_init(rod, geom, 10, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, hh(i), 0.0_dp, 0.0_dp, 1.0_dp)
+        ts = rod_surface_temperature(rod)
+        e_flux = abs(rod%u * (1.0_dp - 0.0_dp) - rod%h * (ts - 0.0_dp)) / (rod%u * 1.0_dp)
+        call check('B7 flux balance u(Tn-Tinf) = h(ts-Tinf), ' // merge('slab', 'cyl ', geom == 0) // ' h=' // &
+                   trim(adjustl(fmt_h(hh(i)))), e_flux <= 1.0e-14_dp, e_flux)
+      end do
+    end do
+    ! B8: old formulas, evaluated here, against the new ones
+    worst_g = 0.0_dp; worst_ts = 0.0_dp
+    kk = [0.5_dp, 3.0_dp, 40.0_dp]
+    do geom = 0, 1
+      fac = merge(1.0_dp, 2.0_dp * pi_, geom == 0)
+      do j = 1, 3
+        do n = 5, 200, 45
+          do i = 1, 10
+            call rod_init(rod, geom, n, 0.01_dp, kk(j), 7000.0_dp, 500.0_dp, 10.0_dp**(i - 4), 300.0_dp, 0.0_dp, 450.0_dp)
+            dr = 0.01_dp / real(n, dp)
+            area = fac * merge(1.0_dp, 0.01_dp, geom == 0)
+            u_old = 1.0_dp / (0.5_dp * dr / kk(j) + 1.0_dp / rod%h)
+            g_old = area * u_old
+            ts_old = rod%t_inf + (g_old / area / rod%h) * (rod%t(n) - rod%t_inf)
+            worst_g = max(worst_g, abs(rod%g_b / g_old - 1.0_dp))
+            worst_ts = max(worst_ts, abs(rod_surface_temperature(rod) - ts_old) / max(abs(rod%t(n)), abs(rod%t_inf)))
+          end do
+        end do
+      end do
+    end do
+    call check('B8 old vs new g_b, max relative difference <= 1e-14', worst_g <= 1.0e-14_dp, worst_g)
+    call check('B8 old vs new ts, max difference / max(|T_n|,|t_inf|) <= 1e-14', worst_ts <= 1.0e-14_dp, worst_ts)
+  end subroutine test_surface_temperature
+
+  function fmt_h(h) result(str)
+    real(dp), intent(in) :: h
+    character(len=12) :: str
+    write(str, '(es9.2)') h
+  end function fmt_h
+
+  !> Small-h continuity: linear approach to the h = 0 solution.
+  subroutine test_small_h()
+    integer, parameter :: n = 20, nsteps = 200
+    real(dp) :: hs(3), d(3), tref(n), loss, dt
+    type(rod_t) :: r0, rh
+    integer :: i, k
+    real(dp), parameter :: pi_ = 3.14159265358979323846_dp
+    hs = [1.0e-6_dp, 1.0e-8_dp, 1.0e-10_dp]
+    dt = 1.0e-3_dp
+    call rod_init(r0, geom_slab, n, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, 0.0_dp, 0.0_dp, 0.0_dp, 1.0_dp)
+    r0%t = 1.0_dp + 0.5_dp * cos(pi_ * r0%r_cell) + 0.2_dp * r0%r_cell
+    tref = r0%t
+    do k = 1, nsteps
+      call rod_step(r0, dt, 0.5_dp, loss)
+    end do
+    do i = 1, 3
+      call rod_init(rh, geom_slab, n, 1.0_dp, 1.0_dp, 1.0_dp, 1.0_dp, hs(i), 0.0_dp, 0.0_dp, 1.0_dp)
+      rh%t = tref
+      do k = 1, nsteps
+        call rod_step(rh, dt, 0.5_dp, loss)
+      end do
+      d(i) = maxval(abs(rh%t - r0%t))
+      print '(a,es9.2,a,es11.4,a,es11.4)', '   h = ', hs(i), '  D = max|T_h - T_0| = ', d(i), '  D/h = ', d(i) / hs(i)
+    end do
+    call check('small h: D(1e-8)/h within 1% of D(1e-6)/h (linear)', &
+               abs(d(2) / hs(2) - d(1) / hs(1)) <= 0.01_dp * d(1) / hs(1), abs(d(2) / hs(2) / (d(1) / hs(1)) - 1.0_dp))
+    call check('small h: D(1e-10)/h within 1% of D(1e-6)/h (linear)', &
+               abs(d(3) / hs(3) - d(1) / hs(1)) <= 0.01_dp * d(1) / hs(1), abs(d(3) / hs(3) / (d(1) / hs(1)) - 1.0_dp))
+  end subroutine test_small_h
 
   subroutine test_explicit_stability()
     type(rod_t) :: rod
