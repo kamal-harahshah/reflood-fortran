@@ -8,6 +8,10 @@
 !>   theta = 0.5 Crank-Nicolson
 !> Quantities are per m^2 of face (slab) or per metre of length (cylinder).
 module conduction
+  use, intrinsic :: iso_fortran_env, only: error_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite, ieee_get_flag, ieee_set_flag, &
+                                           ieee_get_halting_mode, ieee_set_halting_mode, &
+                                           ieee_overflow, ieee_invalid, ieee_divide_by_zero
   use kinds, only: dp
   implicit none
   private
@@ -16,6 +20,24 @@ module conduction
 
   integer, parameter, public :: geom_slab = 0       !< half-thickness R, planar
   integer, parameter, public :: geom_cylinder = 1   !< solid cylinder of radius R
+
+  !> Status codes of rod_init / rod_step / rod_max_stable_dt (optional argument `status`).
+  !> Without `status` a failure prints a message with the offending value and stops.
+  integer, parameter, public :: rod_ok = 0
+  integer, parameter, public :: rod_err_geometry = 1  !< geometry not 0 or 1
+  integer, parameter, public :: rod_err_n = 2         !< n < 1
+  integer, parameter, public :: rod_err_radius = 3    !< radius not finite or <= 0
+  integer, parameter, public :: rod_err_k = 4         !< k not finite or <= 0
+  integer, parameter, public :: rod_err_rho = 5       !< rho not finite or <= 0
+  integer, parameter, public :: rod_err_cp = 6        !< cp not finite or <= 0
+  integer, parameter, public :: rod_err_h = 7         !< h not finite or <= 0 (h = 0 unsupported until Phase 4)
+  integer, parameter, public :: rod_err_tinf = 8      !< t_inf not finite
+  integer, parameter, public :: rod_err_qvol = 9      !< qvol not finite
+  integer, parameter, public :: rod_err_tinit = 10    !< t_init not finite
+  integer, parameter, public :: rod_err_cap = 11      !< derived cap not finite/positive, or conductance not finite
+  integer, parameter, public :: rod_err_uninit = 12   !< rod not initialised
+  integer, parameter, public :: rod_err_dt = 13       !< dt not finite or <= 0
+  integer, parameter, public :: rod_err_theta = 14    !< theta not finite or outside [0, 1]
 
   type, public :: rod_t
     integer  :: geometry = geom_slab
@@ -37,24 +59,65 @@ module conduction
   end type rod_t
 
   public :: rod_init, rod_step, rod_energy, rod_source_power
-  public :: rod_max_stable_dt, rod_surface_temperature
+  public :: rod_max_stable_dt, rod_surface_temperature, rod_status_text
 
 contains
 
   !> Build the grid and conductances, and set a uniform initial temperature.
-  subroutine rod_init(rod, geometry, n, radius, k, rho, cp, h, t_inf, qvol, t_init)
+  !> `status` (optional): rod_ok or a rod_err_* code; on failure rod is left uninitialised.
+  subroutine rod_init(rod, geometry, n, radius, k, rho, cp, h, t_inf, qvol, t_init, status)
     type(rod_t), intent(out) :: rod
     integer,  intent(in) :: geometry, n
     real(dp), intent(in) :: radius, k, rho, cp, h, t_inf, qvol, t_init
+    integer,  intent(out), optional :: status
 
     integer  :: i, m
     real(dp) :: dr, fac, rf_lo, rf_hi, u
+    logical  :: halt_o, halt_i, halt_z, flag_o, flag_i, flag_z, derived_ok
 
-    if (n < 2) error stop 'rod_init: need at least 2 cells'
-    if (geometry /= geom_slab .and. geometry /= geom_cylinder) &
-      error stop 'rod_init: unknown geometry'
-    if (radius <= 0.0_dp .or. k <= 0.0_dp .or. rho <= 0.0_dp .or. &
-        cp <= 0.0_dp .or. h <= 0.0_dp) error stop 'rod_init: non-positive parameter'
+    if (present(status)) status = rod_ok
+    if (geometry /= geom_slab .and. geometry /= geom_cylinder) then
+      call reject('rod_init', rod_err_geometry, fmt_i(geometry), status); return
+    end if
+    if (n < 1) then
+      call reject('rod_init', rod_err_n, fmt_i(n), status); return
+    end if
+    if (.not. is_positive(radius)) then
+      call reject('rod_init', rod_err_radius, fmt_r(radius), status); return
+    end if
+    if (.not. is_positive(k)) then
+      call reject('rod_init', rod_err_k, fmt_r(k), status); return
+    end if
+    if (.not. is_positive(rho)) then
+      call reject('rod_init', rod_err_rho, fmt_r(rho), status); return
+    end if
+    if (.not. is_positive(cp)) then
+      call reject('rod_init', rod_err_cp, fmt_r(cp), status); return
+    end if
+    if (.not. is_positive(h)) then
+      call reject('rod_init', rod_err_h, fmt_r(h), status); return
+    end if
+    if (.not. ieee_is_finite(t_inf)) then
+      call reject('rod_init', rod_err_tinf, fmt_r(t_inf), status); return
+    end if
+    if (.not. ieee_is_finite(qvol)) then
+      call reject('rod_init', rod_err_qvol, fmt_r(qvol), status); return
+    end if
+    if (.not. ieee_is_finite(t_init)) then
+      call reject('rod_init', rod_err_tinit, fmt_r(t_init), status); return
+    end if
+
+    ! Extreme but finite inputs may overflow while the derived quantities are built:
+    ! switch the traps off for the construction, check the results, restore the state.
+    call ieee_get_halting_mode(ieee_overflow, halt_o)
+    call ieee_get_halting_mode(ieee_invalid, halt_i)
+    call ieee_get_halting_mode(ieee_divide_by_zero, halt_z)
+    call ieee_get_flag(ieee_overflow, flag_o)
+    call ieee_get_flag(ieee_invalid, flag_i)
+    call ieee_get_flag(ieee_divide_by_zero, flag_z)
+    call ieee_set_halting_mode(ieee_overflow, .false.)
+    call ieee_set_halting_mode(ieee_invalid, .false.)
+    call ieee_set_halting_mode(ieee_divide_by_zero, .false.)
 
     rod%geometry = geometry
     rod%n = n
@@ -95,18 +158,49 @@ contains
     u = 1.0_dp / (0.5_dp * dr / k + 1.0_dp / h)
     rod%g_b = fac * radius**m * u
     rod%t = t_init
+
+    derived_ok = all(ieee_is_finite(rod%cap)) .and. all(ieee_is_finite(rod%g_e)) .and. &
+                 all(ieee_is_finite(rod%g_w)) .and. ieee_is_finite(rod%g_b) .and. &
+                 all(ieee_is_finite(rod%vol))
+    if (derived_ok) derived_ok = all(rod%cap > 0.0_dp)
+    if (.not. flag_o) call ieee_set_flag(ieee_overflow, .false.)
+    if (.not. flag_i) call ieee_set_flag(ieee_invalid, .false.)
+    if (.not. flag_z) call ieee_set_flag(ieee_divide_by_zero, .false.)
+    call ieee_set_halting_mode(ieee_overflow, halt_o)
+    call ieee_set_halting_mode(ieee_invalid, halt_i)
+    call ieee_set_halting_mode(ieee_divide_by_zero, halt_z)
+    if (.not. derived_ok) then
+      deallocate(rod%r_cell, rod%cap, rod%g_w, rod%g_e, rod%t, rod%vol)
+      rod%n = 0
+      call reject('rod_init', rod_err_cap, 'derived cap/conductance', status)
+    end if
   end subroutine rod_init
 
   !> Advance one time step dt with the theta method.
   !> loss = heat lost to the fluid during the step [J] (theta-weighted).
-  subroutine rod_step(rod, dt, theta, loss)
+  !> `status` (optional): rod_ok, rod_err_uninit, rod_err_dt or rod_err_theta; on failure the
+  !> state is untouched and loss = 0.
+  subroutine rod_step(rod, dt, theta, loss, status)
     type(rod_t), intent(inout) :: rod
     real(dp), intent(in)  :: dt, theta
     real(dp), intent(out) :: loss
+    integer, intent(out), optional :: status
 
     integer  :: i, n
     real(dp) :: gb, s, lexp, t_old_n
     real(dp), allocatable :: lo(:), di(:), up(:), rhs(:)
+
+    loss = 0.0_dp
+    if (present(status)) status = rod_ok
+    if (.not. allocated(rod%t)) then
+      call reject('rod_step', rod_err_uninit, 'rod not initialised', status); return
+    end if
+    if (.not. is_positive(dt)) then
+      call reject('rod_step', rod_err_dt, fmt_r(dt), status); return
+    end if
+    if (.not. is_unit_interval(theta)) then
+      call reject('rod_step', rod_err_theta, fmt_r(theta), status); return
+    end if
 
     n = rod%n
     allocate(lo(n), di(n), up(n), rhs(n))
@@ -174,13 +268,22 @@ contains
 
   !> Largest stable dt for the theta method (Gershgorin bound on the
   !> eigenvalues of C^-1 G).  Returns huge() when theta >= 0.5 (unconditionally stable).
-  pure function rod_max_stable_dt(rod, theta) result(dtmax)
+  function rod_max_stable_dt(rod, theta, status) result(dtmax)
     type(rod_t), intent(in) :: rod
     real(dp), intent(in) :: theta
+    integer, intent(out), optional :: status
     real(dp) :: dtmax
     real(dp) :: lam, gb
     integer :: i
 
+    dtmax = 0.0_dp
+    if (present(status)) status = rod_ok
+    if (.not. allocated(rod%t)) then
+      call reject('rod_max_stable_dt', rod_err_uninit, 'rod not initialised', status); return
+    end if
+    if (.not. is_unit_interval(theta)) then
+      call reject('rod_max_stable_dt', rod_err_theta, fmt_r(theta), status); return
+    end if
     if (theta >= 0.5_dp) then
       dtmax = huge(1.0_dp)
       return
@@ -206,5 +309,74 @@ contains
     u = rod%g_b / area
     ts = rod%t_inf + (u / rod%h) * (rod%t(rod%n) - rod%t_inf)
   end function rod_surface_temperature
+
+  !-------------------------------------------------------------------
+  ! validation helpers
+  !-------------------------------------------------------------------
+
+  !> True for a finite x > 0 (NaN and Inf give .false.; no comparison is done on a NaN).
+  pure function is_positive(x) result(ok)
+    real(dp), intent(in) :: x
+    logical :: ok
+    ok = .false.
+    if (ieee_is_finite(x)) ok = x > 0.0_dp
+  end function is_positive
+
+  !> True for a finite x with 0 <= x <= 1.
+  pure function is_unit_interval(x) result(ok)
+    real(dp), intent(in) :: x
+    logical :: ok
+    ok = .false.
+    if (ieee_is_finite(x)) ok = x >= 0.0_dp .and. x <= 1.0_dp
+  end function is_unit_interval
+
+  pure function fmt_r(x) result(str)
+    real(dp), intent(in) :: x
+    character(len=24) :: str
+    write(str, '(es24.16e3)') x
+  end function fmt_r
+
+  pure function fmt_i(i) result(str)
+    integer, intent(in) :: i
+    character(len=24) :: str
+    write(str, '(i0)') i
+  end function fmt_i
+
+  !> Short description of a status code.
+  function rod_status_text(code) result(text)
+    integer, intent(in) :: code
+    character(len=:), allocatable :: text
+    select case (code)
+    case (rod_ok);           text = 'ok'
+    case (rod_err_geometry); text = 'geometry must be 0 (slab) or 1 (cylinder)'
+    case (rod_err_n);        text = 'n must be >= 1'
+    case (rod_err_radius);   text = 'radius must be finite and > 0'
+    case (rod_err_k);        text = 'k must be finite and > 0'
+    case (rod_err_rho);      text = 'rho must be finite and > 0'
+    case (rod_err_cp);       text = 'cp must be finite and > 0'
+    case (rod_err_h);        text = 'h must be finite and > 0'
+    case (rod_err_tinf);     text = 't_inf must be finite'
+    case (rod_err_qvol);     text = 'qvol must be finite'
+    case (rod_err_tinit);    text = 't_init must be finite'
+    case (rod_err_cap);      text = 'derived heat capacity or conductance not finite/positive'
+    case (rod_err_uninit);   text = 'rod is not initialised'
+    case (rod_err_dt);       text = 'dt must be finite and > 0'
+    case (rod_err_theta);    text = 'theta must be finite and within [0, 1]'
+    case default;            text = 'unknown status'
+    end select
+  end function rod_status_text
+
+  !> Report a failure: set status when present, otherwise print a message and stop.
+  subroutine reject(where, code, got, status)
+    character(len=*), intent(in) :: where, got
+    integer, intent(in) :: code
+    integer, intent(out), optional :: status
+    if (present(status)) then
+      status = code
+      return
+    end if
+    write(error_unit, '(a)') trim(where) // ': ' // rod_status_text(code) // '; got ' // trim(adjustl(got))
+    error stop 1
+  end subroutine reject
 
 end module conduction

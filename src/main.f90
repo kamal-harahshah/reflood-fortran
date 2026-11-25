@@ -31,7 +31,7 @@ program main
   if (inp%dt > dtmax .and. .not. inp%allow_unstable) &
     error stop 'dt exceeds explicit stability limit (set allow_unstable=.true. to override)'
 
-  nsteps = nint(inp%t_end / inp%dt)
+  call input_validate(inp, nsteps)
   call audit_start(aud, rod, inp%theta)
   time = 0.0_dp
 

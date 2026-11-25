@@ -5,6 +5,9 @@ program test_conduction
   use kinds, only: dp
   use conduction
   use analytical
+  use ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf
+  use io, only: input_t, input_validate, io_ok, io_err_dt, io_err_t_end, io_err_ratio, &
+                io_err_nsteps, io_err_output_every
   ! Library energy audit (the code under test). The test keeps its OWN audit
   ! implementation (kadd/ksum/audit_run below) as an oracle.
   use energy_audit, only: audit_t, audit_start, audit_step, audit_result, audit_lambda_dt, &
@@ -76,6 +79,14 @@ program test_conduction
   !       (exact arithmetic: dT_(k+1) = (I + dt C^-1 G)^-1 dT_k, constant source).
   !   Non-vacuity: r1**(N-1)*||dT_1||_C >= 1e3*eps*||T_N||_C.
   !   Afterwards one more AUDITED step (theta = 1, dt = 1) must have ratio <= 1.
+  !
+  ! INPUT VALIDATION (Phase 3). Every rejection path is exercised through the optional
+  !   `status` argument; the expected code of each case is written below BEFORE the
+  !   implementation exists. A rejected call must leave rod (rod_init) or the state (rod_step)
+  !   untouched. Accepted boundary values: theta = 0, theta = 1, n = 1. NaN/Inf are rejected.
+  !   An n = 1 run must satisfy the frozen energy bound (ratio <= 1; the 0.5 n term of the
+  !   bound was derived for n >= 2, so this is a test of the bound, not an assumption).
+  !   rod_init currently rejects h = 0 (unsupported until Phase 4).
   !=====================================================================
   real(dp), parameter :: eps = epsilon(1.0_dp)
   real(dp), parameter :: c_energy = 10.0_dp          ! E3a only
@@ -100,6 +111,8 @@ program test_conduction
   call test_spatial_order()
   call test_temporal_order()
   call test_kahan()
+  call test_input_validation()
+  call test_io_validation()
   call test_energy_audit()
   call test_steady_direct()
   call test_steady_march()
@@ -316,12 +329,12 @@ contains
     type(rod_t) :: rod
     type(audit_t) :: aud
     real(dp), allocatable :: t0(:)
-    real(dp) :: qg, cg, ql, cl, s_fp, loss, theta_w, tn_old, de, s_phys, lam, ratio_m
+    real(dp) :: qg, cg, ql, cl, s_fp, loss, theta_w, tn_old, de, s_phys, lam, ratio_m, dt_lim
     integer :: i
 
     call rod_init(rod, geom, n, a_radius, a_k, a_rho, a_cp, h, a_tinf, qvol, tinit)
-    if (theta < 0.5_dp .and. dt > rod_max_stable_dt(rod, theta)) &
-      error stop 'audit_run: dt above the explicit stability limit'
+    dt_lim = rod_max_stable_dt(rod, theta)
+    if (theta < 0.5_dp .and. dt > dt_lim) error stop 'audit_run: dt above the explicit stability limit'
     if (presolve) call rod_step(rod, 1.0e30_dp, 1.0_dp, loss)
     t0 = rod%t
     call audit_start(aud, rod, theta)
@@ -632,6 +645,194 @@ contains
     end do
   end subroutine test_steady_march
 
+
+
+  !-------------------------------------------------------------------
+  ! Phase 3: input validation
+  !-------------------------------------------------------------------
+  function arrays_same_bits(a, b) result(same)
+    real(dp), intent(in) :: a(:), b(:)
+    logical :: same
+    same = size(a) == size(b)
+    if (same) same = all(transfer(a, [0_int64]) == transfer(b, [0_int64]))
+  end function arrays_same_bits
+
+  !> rod_init with the 8 real parameters p = [radius, k, rho, cp, h, t_inf, qvol, t_init].
+  subroutine try_init(label, geom, n, p, expect)
+    character(len=*), intent(in) :: label
+    integer, intent(in) :: geom, n, expect
+    real(dp), intent(in) :: p(8)
+    type(rod_t) :: rod
+    integer :: st
+    st = -999
+    call rod_init(rod, geom, n, p(1), p(2), p(3), p(4), p(5), p(6), p(7), p(8), status=st)
+    call check('rod_init ' // label // ' -> status ' // merge('ok ', 'err', expect == rod_ok), &
+               st == expect .and. (allocated(rod%t) .eqv. (expect == rod_ok)), real(st, dp))
+  end subroutine try_init
+
+  subroutine test_input_validation()
+    type(rod_t) :: rod, r0
+    real(dp) :: nan, inf, base(8), p(8), loss, dtm, t_save(10), bad_dt(4), bad_th(5)
+    real(dp) :: bad_pos(5), bad_fin(3)
+    integer :: expect_pos(5), expect_fin(3), i, j, st
+    character(len=8) :: pname(8)
+    type(result_t) :: res
+    integer :: ig, it
+    real(dp) :: th(3)
+
+    nan = ieee_value(1.0_dp, ieee_quiet_nan)
+    inf = ieee_value(1.0_dp, ieee_positive_inf)
+    base = [0.01_dp, 3.0_dp, 1.0e4_dp, 300.0_dp, 100.0_dp, 300.0_dp, 1.0e6_dp, 310.0_dp]
+    pname = ['radius  ', 'k       ', 'rho     ', 'cp      ', 'h       ', 't_inf   ', 'qvol    ', 't_init  ']
+
+    print '(a)', 'Input validation (rod_init / rod_step / rod_max_stable_dt through status)'
+    call try_init('valid slab n=10', geom_slab, 10, base, rod_ok)
+    call try_init('valid cylinder n=10', geom_cylinder, 10, base, rod_ok)
+    call try_init('boundary n=1 (slab)', geom_slab, 1, base, rod_ok)
+    call try_init('boundary n=1 (cylinder)', geom_cylinder, 1, base, rod_ok)
+    call try_init('geometry=2', 2, 10, base, rod_err_geometry)
+    call try_init('geometry=-1', -1, 10, base, rod_err_geometry)
+    call try_init('n=0', geom_slab, 0, base, rod_err_n)
+    call try_init('n=-3', geom_slab, -3, base, rod_err_n)
+
+    ! strictly positive parameters: radius, k, rho, cp, h (h = 0 unsupported in Phase 3)
+    bad_pos = [0.0_dp, -1.0_dp, nan, inf, -inf]
+    expect_pos = [rod_err_radius, rod_err_k, rod_err_rho, rod_err_cp, rod_err_h]
+    do i = 1, 5
+      do j = 1, 5
+        p = base
+        p(i) = bad_pos(j)
+        call try_init(trim(pname(i)) // ' bad value #' // char(ichar('0') + j), geom_slab, 10, p, expect_pos(i))
+      end do
+    end do
+    ! finite-only parameters: t_inf, qvol, t_init
+    bad_fin = [nan, inf, -inf]
+    expect_fin = [rod_err_tinf, rod_err_qvol, rod_err_tinit]
+    do i = 6, 8
+      do j = 1, 3
+        p = base
+        p(i) = bad_fin(j)
+        call try_init(trim(pname(i)) // ' bad value #' // char(ichar('0') + j), geom_cylinder, 10, p, expect_fin(i - 5))
+      end do
+    end do
+    ! negative t_inf, qvol, t_init are legal numbers
+    p = base; p(6) = -50.0_dp; p(7) = -1.0e6_dp; p(8) = -10.0_dp
+    call try_init('negative t_inf, qvol, t_init accepted', geom_slab, 10, p, rod_ok)
+    ! cap must be finite and > 0 after construction
+    p = base; p(1) = 1.0e-200_dp; p(3) = 1.0e-200_dp
+    call try_init('cap underflows to 0', geom_slab, 10, p, rod_err_cap)
+    p = base; p(3) = 1.0e200_dp; p(4) = 1.0e200_dp
+    call try_init('cap overflows to Inf', geom_slab, 10, p, rod_err_cap)
+
+    ! rod_step
+    call rod_step(r0, 1.0e-3_dp, 0.5_dp, loss, status=st)
+    call check('rod_step on an uninitialised rod -> rod_err_uninit', st == rod_err_uninit, real(st, dp))
+    call rod_init(rod, geom_slab, 10, base(1), base(2), base(3), base(4), base(5), base(6), base(7), base(8), status=st)
+    t_save = rod%t
+    bad_dt = [0.0_dp, -1.0_dp, nan, inf]
+    bad_th = [-0.1_dp, 1.1_dp, nan, inf, -inf]
+    do j = 1, 4
+      call rod_step(rod, bad_dt(j), 0.5_dp, loss, status=st)
+      call check('rod_step bad dt #' // char(ichar('0') + j) // ' -> rod_err_dt, state untouched', &
+                 st == rod_err_dt .and. arrays_same_bits(rod%t, t_save), real(st, dp))
+    end do
+    do j = 1, 5
+      call rod_step(rod, 1.0e-3_dp, bad_th(j), loss, status=st)
+      call check('rod_step bad theta #' // char(ichar('0') + j) // ' -> rod_err_theta, state untouched', &
+                 st == rod_err_theta .and. arrays_same_bits(rod%t, t_save), real(st, dp))
+    end do
+    call rod_step(rod, 1.0e-4_dp, 0.0_dp, loss, status=st)
+    call check('rod_step theta = 0 accepted, state advanced', st == rod_ok .and. .not. arrays_same_bits(rod%t, t_save), &
+               real(st, dp))
+    t_save = rod%t
+    call rod_step(rod, 1.0e-3_dp, 1.0_dp, loss, status=st)
+    call check('rod_step theta = 1 accepted, state advanced', st == rod_ok .and. .not. arrays_same_bits(rod%t, t_save), &
+               real(st, dp))
+    dtm = rod_max_stable_dt(rod, nan, status=st)
+    call check('rod_max_stable_dt theta=NaN -> rod_err_theta', st == rod_err_theta, real(st, dp))
+    dtm = rod_max_stable_dt(rod, -0.1_dp, status=st)
+    call check('rod_max_stable_dt theta=-0.1 -> rod_err_theta', st == rod_err_theta, real(st, dp))
+    dtm = rod_max_stable_dt(rod, 1.1_dp, status=st)
+    call check('rod_max_stable_dt theta=1.1 -> rod_err_theta', st == rod_err_theta, real(st, dp))
+    dtm = rod_max_stable_dt(rod, 0.5_dp, status=st)
+    call check('rod_max_stable_dt theta=0.5 accepted, huge', st == rod_ok .and. dtm >= huge(1.0_dp), real(st, dp))
+    dtm = rod_max_stable_dt(rod, 0.0_dp, status=st)
+    call check('rod_max_stable_dt theta=0 accepted, finite positive', st == rod_ok .and. dtm > 0.0_dp .and. dtm < huge(1.0_dp), dtm)
+
+    ! n = 1 run under the frozen energy bound
+    th = [0.0_dp, 0.5_dp, 1.0_dp]
+    print '(a)', 'n = 1 energy audit (frozen bound, ratio <= 1)'
+    call table_header()
+    do ig = 1, 2
+      do it = 1, 3
+        call audit_run(ig - 1, th(it), 1, 500, 1.0e-4_dp, 2000.0_dp, 1.0e8_dp, 400.0_dp, .false., .false., res)
+        call table_row('E6 n=1', ig - 1, th(it), 1, 500, res, res%ratio <= 1.0_dp)
+      end do
+    end do
+  end subroutine test_input_validation
+
+  !> input_validate: run-length checks of main/io.
+  subroutine test_io_validation()
+    type(input_t) :: inp
+    integer :: ns, st
+    real(dp) :: nan, inf
+
+    nan = ieee_value(1.0_dp, ieee_quiet_nan)
+    inf = ieee_value(1.0_dp, ieee_positive_inf)
+    print '(a)', 'Run-parameter validation (io)'
+    inp = input_t(); inp%dt = 1.0e-3_dp; inp%t_end = 0.5_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end/dt = 500 accepted', st == io_ok .and. ns == 500, real(ns, dp))
+    inp%dt = 0.1_dp; inp%t_end = 0.3_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end=0.3, dt=0.1 (ratio 2.9999999999999996) accepted -> 3', st == io_ok .and. ns == 3, real(ns, dp))
+    inp%dt = 1.0_dp; inp%t_end = 1.0_dp
+    call input_validate(inp, ns, status=st)
+    call check('nsteps = 1 boundary accepted', st == io_ok .and. ns == 1, real(ns, dp))
+    inp%dt = 1.0e-3_dp; inp%t_end = 0.5004_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end/dt = 500.4 rejected', st == io_err_ratio, real(st, dp))
+    inp%dt = 1.0_dp; inp%t_end = 0.4_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end/dt = 0.4 (nint = 0) rejected', st == io_err_ratio .or. st == io_err_nsteps, real(st, dp))
+    inp%dt = 1.0_dp; inp%t_end = 0.0_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end = 0 rejected', st == io_err_t_end, real(st, dp))
+    inp%t_end = -1.0_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end < 0 rejected', st == io_err_t_end, real(st, dp))
+    inp%t_end = nan
+    call input_validate(inp, ns, status=st)
+    call check('t_end = NaN rejected', st == io_err_t_end, real(st, dp))
+    inp%t_end = inf
+    call input_validate(inp, ns, status=st)
+    call check('t_end = Inf rejected', st == io_err_t_end, real(st, dp))
+    inp%t_end = 1.0_dp
+    inp%dt = 0.0_dp
+    call input_validate(inp, ns, status=st)
+    call check('dt = 0 rejected', st == io_err_dt, real(st, dp))
+    inp%dt = nan
+    call input_validate(inp, ns, status=st)
+    call check('dt = NaN rejected', st == io_err_dt, real(st, dp))
+    inp%dt = -1.0_dp
+    call input_validate(inp, ns, status=st)
+    call check('dt < 0 rejected', st == io_err_dt, real(st, dp))
+    inp%dt = 1.0_dp; inp%t_end = 1.0e10_dp
+    call input_validate(inp, ns, status=st)
+    call check('nsteps = 1e10 > huge(0) rejected (before nint)', st == io_err_nsteps, real(st, dp))
+    inp%dt = 1.0e-300_dp; inp%t_end = 1.0e300_dp
+    call input_validate(inp, ns, status=st)
+    call check('t_end/dt overflowing double rejected without trap', st == io_err_nsteps, real(st, dp))
+    inp%dt = 1.0_dp; inp%t_end = 10.0_dp; inp%output_every = 0
+    call input_validate(inp, ns, status=st)
+    call check('output_every = 0 rejected', st == io_err_output_every, real(st, dp))
+    inp%output_every = -5
+    call input_validate(inp, ns, status=st)
+    call check('output_every < 0 rejected', st == io_err_output_every, real(st, dp))
+    inp%output_every = 1
+    call input_validate(inp, ns, status=st)
+    call check('output_every = 1 boundary accepted', st == io_ok .and. ns == 10, real(ns, dp))
+  end subroutine test_io_validation
 
   subroutine test_explicit_stability()
     type(rod_t) :: rod

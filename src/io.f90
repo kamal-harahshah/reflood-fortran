@@ -1,5 +1,7 @@
 !> Input (namelist) and CSV output for the V1 conduction solver.
 module io
+  use, intrinsic :: iso_fortran_env, only: error_unit
+  use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   use kinds, only: dp
   use conduction, only: rod_t, rod_surface_temperature
   implicit none
@@ -24,7 +26,15 @@ module io
     character(len=256) :: out_prefix = 'results/run'
   end type input_t
 
-  public :: read_input, write_profile
+  !> Status codes of input_validate.
+  integer, parameter, public :: io_ok = 0
+  integer, parameter, public :: io_err_dt = 101            !< dt not finite or <= 0
+  integer, parameter, public :: io_err_t_end = 102         !< t_end not finite or <= 0
+  integer, parameter, public :: io_err_ratio = 103         !< t_end/dt not an integer (within 4 eps max(1, t_end/dt))
+  integer, parameter, public :: io_err_nsteps = 104        !< number of steps < 1 or >= huge(0)
+  integer, parameter, public :: io_err_output_every = 105  !< output_every < 1
+
+  public :: read_input, write_profile, input_validate
 
 contains
 
@@ -55,6 +65,70 @@ contains
     inp = input_t(geometry, n, radius, k, rho, cp, h, t_inf, t_init, qvol, &
                   theta, dt, t_end, output_every, allow_unstable, out_prefix)
   end subroutine read_input
+
+  !> Check the run-length parameters and return the number of steps nsteps = t_end/dt.
+  !> Without `status` a failure prints a message with the offending value and stops.
+  subroutine input_validate(inp, nsteps, status)
+    type(input_t), intent(in) :: inp
+    integer, intent(out) :: nsteps
+    integer, intent(out), optional :: status
+
+    real(dp) :: ratio
+    real(dp), parameter :: eps = epsilon(1.0_dp)
+
+    nsteps = 0
+    if (present(status)) status = io_ok
+    if (.not. positive_finite(inp%dt)) then
+      call fail(io_err_dt, 'dt must be finite and > 0', inp%dt, status); return
+    end if
+    if (.not. positive_finite(inp%t_end)) then
+      call fail(io_err_t_end, 't_end must be finite and > 0', inp%t_end, status); return
+    end if
+    ! Decide on the size BEFORE forming the ratio (it could overflow) and before nint.
+    if (exponent(inp%t_end) - exponent(inp%dt) > 32) then
+      call fail(io_err_nsteps, 'number of steps t_end/dt is not below huge(0)', inp%t_end / 2.0_dp**31, status); return
+    end if
+    ratio = inp%t_end / inp%dt
+    if (ratio >= real(huge(0), dp)) then
+      call fail(io_err_nsteps, 'number of steps t_end/dt is not below huge(0)', ratio, status); return
+    end if
+    if (ratio < 0.5_dp) then
+      call fail(io_err_nsteps, 'number of steps t_end/dt rounds to less than 1', ratio, status); return
+    end if
+    nsteps = nint(ratio)
+    if (abs(ratio - real(nsteps, dp)) > 4.0_dp * eps * max(1.0_dp, ratio)) then
+      call fail(io_err_ratio, 't_end/dt must be an integer', ratio, status)
+      nsteps = 0
+      return
+    end if
+    if (inp%output_every < 1) then
+      call fail(io_err_output_every, 'output_every must be >= 1', real(inp%output_every, dp), status)
+      nsteps = 0
+      return
+    end if
+  end subroutine input_validate
+
+  pure function positive_finite(x) result(ok)
+    real(dp), intent(in) :: x
+    logical :: ok
+    ok = .false.
+    if (ieee_is_finite(x)) ok = x > 0.0_dp
+  end function positive_finite
+
+  subroutine fail(code, msg, value, status)
+    integer, intent(in) :: code
+    character(len=*), intent(in) :: msg
+    real(dp), intent(in) :: value
+    integer, intent(out), optional :: status
+    character(len=32) :: buf
+    if (present(status)) then
+      status = code
+      return
+    end if
+    write(buf, '(es24.16e3)') value
+    write(error_unit, '(a)') 'input: ' // msg // '; got ' // trim(adjustl(buf))
+    error stop 1
+  end subroutine fail
 
   !> Write the radial temperature profile as CSV: r, T.
   subroutine write_profile(filename, rod)
