@@ -88,6 +88,34 @@ program test_conduction
   !   bound was derived for n >= 2, so this is a test of the bound, not an assumption).
   !   (Phase 3 rejected h = 0; since Phase 4 it is accepted.)
   !
+  ! STABILITY TESTS (Phase 5). Criteria fixed before rod_max_monotone_dt exists.
+  !   Notation: d_i = (g_e+g_w+gb)_i/cap_i, d_max = max d_i, S = C^-1/2 G C^-1/2 (symmetric, PSD),
+  !   lambda_exact = largest eigenvalue of S (= of C^-1 G), lambda_G = 2/rod_max_stable_dt(rod,0) = 2 d_max.
+  !   PROOF that the stability bound is safe and conservative by at most 2: S_ii = d_i and a symmetric
+  !   matrix has lambda_max >= its largest diagonal entry, so d_max <= lambda_exact; Gershgorin on C^-1 G
+  !   (row i: centre d_i, radius (g_e+g_w)_i/cap_i <= d_i) gives lambda_exact <= 2 d_max = lambda_G <= 2 lambda_exact.
+  !   S1  for both geometries, n in {3,10,30,100}, h in {0,1e-3,1,1e2,1e6}: power iteration on S (start vector
+  !       alternating sign, 50000 iterations): d_max <= lambda_est (1+1e-12), lambda_est <= lambda_G (1+1e-12),
+  !       lambda_G <= 2 lambda_est (1+1e-12).  (The Rayleigh quotient of a power iteration started at
+  !       alternating signs is a lower bound of lambda_exact that converges from below.)
+  !   S2  sharp threshold: start from the top eigenvector (of the converged power iteration), theta in {0, 0.25},
+  !       dt = 0.98 and 1.02 times 2/((1-2 theta) lambda_est); 3000 steps (|g| = 0.96^3000 ~ 1e-53 against
+  !       1.04^3000 ~ 1e51 for theta = 0, 0.98^3000 against 1.02^3000 for theta = 0.25, from the amplification factor
+  !       g = (1-(1-theta)x)/(1+theta x)): at 0.98 the C-norm must have fallen to <= 1e-6 of the initial one, at 1.02
+  !       it must have grown to >= 1e6 times the initial one. Cases: both geometries, n in {30,100}, h in {0,1e2}.
+  !       The problem must be HOMOGENEOUS (t_inf = 0, no source) so that the equilibrium is T = 0; the first
+  !       run of this test used t_inf = 300, for which the state relaxes to 300 instead of 0 (a flaw of the test
+  !       setup, not of the solver; the criteria and constants were not changed).
+  !   S3  monotonicity: with dt_m = rod_max_monotone_dt(rod,theta) = 1/((1-theta) d_max), B = cap/dt - (1-theta) G >= 0
+  !       entrywise and A^-1 >= 0, hence the step matrix M = A^-1 B >= 0 (no spurious oscillation / negative
+  !       temperatures from a non-negative state). M is built column by column with rod_step (unit vectors,
+  !       qvol = 0, h = 0).
+  !       S3a theta in {0,0.5,1}: all entries >= -20 eps at dt = dt_m (theta = 1: dt = 1e6 s) and at dt = dt_m/2;
+  !       S3b Crank-Nicolson at 10 dt_m has an entry < -1e-2 (known behaviour; the test asserts that it exists);
+  !       S3c theta = 1 at 1000 x rod_max_monotone_dt(rod, 0): all entries >= -20 eps.
+  !       Stability is NOT non-oscillation: CN is unconditionally stable and not monotone beyond dt_m.
+  !   S4  symmetry: g_e(i) == g_w(i+1) bitwise for n = 1..200, radii {1e-3, 0.0095, 1, 123.456}, both geometries.
+  !
   ! INSULATED / h = 0 TESTS (Phase 4). Criteria fixed before the implementation exists.
   !   Common error model (derivation): with h = 0 the matrix A = cap/dt + theta*G has row sums
   !   cap/dt, so A^-1 >= 0 and A^-1 (cap/dt) = 1. If the explicit matrix B = cap/dt - (1-theta) G is
@@ -159,6 +187,9 @@ program test_conduction
   call test_insulated_cylinder_mode()
   call test_surface_temperature()
   call test_small_h()
+  call test_stability_eigen()
+  call test_monotone()
+  call test_symmetry()
   call test_energy_audit()
   call test_steady_direct()
   call test_steady_march()
@@ -1250,6 +1281,182 @@ contains
     call check('small h: D(1e-10)/h within 1% of D(1e-6)/h (linear)', &
                abs(d(3) / hs(3) - d(1) / hs(1)) <= 0.01_dp * d(1) / hs(1), abs(d(3) / hs(3) / (d(1) / hs(1)) - 1.0_dp))
   end subroutine test_small_h
+
+
+  !-------------------------------------------------------------------
+  ! Phase 5: stability tests
+  !-------------------------------------------------------------------
+  !> Power iteration on S = C^-1/2 G C^-1/2; returns the Rayleigh quotient and the
+  !> eigenvector in temperature space (v_T = C^-1/2 v_S).
+  subroutine top_eigen(rod, lam, vt)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(out) :: lam, vt(:)
+    real(dp) :: v(rod%n), w(rod%n), sc(rod%n)
+    integer :: it, i
+    sc = sqrt(rod%cap)
+    do i = 1, rod%n
+      v(i) = merge(1.0_dp, -1.0_dp, mod(i, 2) == 0) + 0.1_dp * sin(real(i, dp))
+    end do
+    v = v / sqrt(sum(v * v))
+    lam = 0.0_dp
+    do it = 1, 50000
+      w = g_times(rod, v / sc) / sc
+      lam = sum(v * w)
+      v = w / sqrt(sum(w * w))
+    end do
+    vt = v / sc
+  end subroutine top_eigen
+
+  subroutine test_stability_eigen()
+    integer :: ig, in_, ih, n, k, ic, ithc, nn(4), j
+    real(dp) :: hs(5), lam, dmax, lam_g, vt(100), dt, th(2), fac(2), norm0, normn, loss
+    integer, parameter :: nsteps = 3000
+    type(rod_t) :: rod
+    logical :: ok1, ok2, ok3
+    integer :: nbad
+    real(dp) :: worst_lo, worst_hi, worst_g
+    nn = [3, 10, 30, 100]
+    hs = [0.0_dp, 1.0e-3_dp, 1.0_dp, 1.0e2_dp, 1.0e6_dp]
+    nbad = 0
+    worst_lo = huge(1.0_dp); worst_hi = 0.0_dp; worst_g = huge(1.0_dp)
+    print '(a)', 'S1 lambda bounds: d_max <= lambda_exact <= lambda_G <= 2 lambda_exact'
+    do ig = 0, 1
+      do in_ = 1, 4
+        do ih = 1, 5
+          n = nn(in_)
+          call rod_init(rod, ig, n, a_radius, a_k, a_rho, a_cp, hs(ih), a_tinf, 0.0_dp, a_tinf)
+          call top_eigen(rod, lam, vt(1:n))
+          dmax = maxval(((rod%g_e + rod%g_w) + merge(rod%g_b, 0.0_dp, [(j == n, j = 1, n)])) / rod%cap)
+          lam_g = 2.0_dp / rod_max_stable_dt(rod, 0.0_dp)
+          ok1 = dmax <= lam * (1.0_dp + 1.0e-12_dp)
+          ok2 = lam <= lam_g * (1.0_dp + 1.0e-12_dp)
+          ok3 = lam_g <= 2.0_dp * lam * (1.0_dp + 1.0e-12_dp)
+          if (.not. (ok1 .and. ok2 .and. ok3)) then
+            nbad = nbad + 1
+            print '(a,i0,a,i0,a,es9.2,a,3es12.4)', '   VIOLATION geom ', ig, ' n ', n, ' h ', hs(ih), &
+              ' d_max, lam, lam_G =', dmax, lam, lam_g
+          end if
+          worst_lo = min(worst_lo, lam / dmax)
+          worst_hi = max(worst_hi, lam / lam_g)
+          worst_g = min(worst_g, lam_g / lam)
+        end do
+      end do
+    end do
+    call check('S1 all 2x4x5 cases satisfy d_max <= lambda <= lambda_G <= 2 lambda (violations)', nbad == 0, real(nbad, dp))
+    print '(a,es10.3,a,es10.3,a,es10.3)', '   min lambda/d_max = ', worst_lo, '   max lambda/lambda_G = ', worst_hi, &
+      '   min lambda_G/lambda = ', worst_g
+
+    ! S2 sharp threshold
+    th = [0.0_dp, 0.25_dp]
+    fac = [0.98_dp, 1.02_dp]
+    print '(a)', 'S2 sharp stability threshold from the top eigenvector (3000 steps)'
+    nbad = 0
+    do ig = 0, 1
+      do in_ = 3, 4
+        do ih = 1, 2
+          n = nn(in_)
+          do ithc = 1, 2
+            call rod_init(rod, ig, n, a_radius, a_k, a_rho, a_cp, merge(0.0_dp, 1.0e2_dp, ih == 1), 0.0_dp, 0.0_dp, 0.0_dp)
+            call top_eigen(rod, lam, vt(1:n))
+            do ic = 1, 2
+              rod%t = vt(1:n)
+              norm0 = norm_c(rod, rod%t)
+              dt = fac(ic) * 2.0_dp / ((1.0_dp - 2.0_dp * th(ithc)) * lam)
+              do k = 1, nsteps
+                call rod_step(rod, dt, th(ithc), loss)
+              end do
+              normn = norm_c(rod, rod%t)
+              if (ic == 1) then
+                ok1 = normn <= 1.0e-6_dp * norm0
+              else
+                ok1 = normn >= 1.0e6_dp * norm0
+              end if
+              if (.not. ok1) then
+                nbad = nbad + 1
+                print '(a,i0,a,i0,a,i0,a,f5.2,a,f5.2,a,es10.3)', '   FAIL geom ', ig, ' n ', n, ' h-case ', ih, ' theta ', &
+                  th(ithc), ' dt/dt* ', fac(ic), ' norm ratio ', normn / norm0
+              end if
+            end do
+          end do
+        end do
+      end do
+    end do
+    call check('S2 decays at 0.98 dt*, grows at 1.02 dt* (failing cases of 64)', nbad == 0, real(nbad, dp))
+  end subroutine test_stability_eigen
+
+  !> Step matrix M (column j = rod_step applied to the unit vector e_j), no source, h = 0.
+  function step_matrix(geom, n, theta, dt_in, scale_rule) result(m)
+    integer, intent(in) :: geom, n, scale_rule
+    real(dp), intent(in) :: theta, dt_in
+    real(dp) :: m(n, n)
+    type(rod_t) :: rod
+    real(dp) :: loss, dt
+    integer :: j
+    call rod_init(rod, geom, n, a_radius, a_k, a_rho, a_cp, 0.0_dp, a_tinf, 0.0_dp, 0.0_dp)
+    dt = dt_in
+    if (scale_rule == 1) dt = dt_in * rod_max_monotone_dt(rod, theta)          ! multiple of dt_m(theta)
+    if (scale_rule == 2) dt = dt_in * rod_max_monotone_dt(rod, 0.0_dp)         ! multiple of dt_m(0)
+    do j = 1, n
+      rod%t = 0.0_dp
+      rod%t(j) = 1.0_dp
+      call rod_step(rod, dt, theta, loss)
+      m(:, j) = rod%t
+    end do
+  end function step_matrix
+
+  subroutine test_monotone()
+    integer :: ig, it
+    real(dp) :: th(3), mn, dtm
+    type(rod_t) :: rod
+    integer, parameter :: n = 20
+    th = [0.0_dp, 0.5_dp, 1.0_dp]
+    print '(a)', 'S3 monotonicity (step matrix entries >= 0), h = 0'
+    do ig = 0, 1
+      do it = 1, 3
+        if (it < 3) then
+          mn = minval(step_matrix(ig, n, th(it), 1.0_dp, 1))
+          call check('S3a ' // trim(lbl('', ig, th(it), 1.0_dp)) // ' dt = dt_m, min entry >= -20 eps', mn >= -20.0_dp * eps, mn)
+          mn = minval(step_matrix(ig, n, th(it), 0.5_dp, 1))
+          call check('S3a ' // trim(lbl('', ig, th(it), 0.5_dp)) // ' dt = dt_m/2, min entry >= -20 eps', mn >= -20.0_dp * eps, mn)
+        else
+          mn = minval(step_matrix(ig, n, 1.0_dp, 1.0e6_dp, 0))
+          call check('S3a ' // trim(lbl('', ig, 1.0_dp, 1.0_dp)) // ' dt = 1e6 s, min entry >= -20 eps', mn >= -20.0_dp * eps, mn)
+        end if
+      end do
+      mn = minval(step_matrix(ig, n, 0.5_dp, 10.0_dp, 1))
+      call check('S3b Crank-Nicolson at 10 dt_m has a negative entry < -1e-2 (known behaviour), ' // &
+                 merge('slab', 'cyl ', ig == 0), mn < -1.0e-2_dp, mn)
+      mn = minval(step_matrix(ig, n, 1.0_dp, 1000.0_dp, 2))
+      call check('S3c theta = 1 at 1000 x dt_m(0): min entry >= -20 eps, ' // merge('slab', 'cyl ', ig == 0), &
+                 mn >= -20.0_dp * eps, mn)
+      call rod_init(rod, ig, n, a_radius, a_k, a_rho, a_cp, 0.0_dp, a_tinf, 0.0_dp, 0.0_dp)
+      dtm = rod_max_monotone_dt(rod, 1.0_dp)
+      call check('rod_max_monotone_dt(theta = 1) is huge, ' // merge('slab', 'cyl ', ig == 0), dtm >= huge(1.0_dp), 0.0_dp)
+      dtm = rod_max_monotone_dt(rod, 0.5_dp) / rod_max_monotone_dt(rod, 0.0_dp)
+      call check('rod_max_monotone_dt(0.5) = 2 rod_max_monotone_dt(0) (within 4 eps), ' // merge('slab', 'cyl ', ig == 0), &
+                 abs(dtm - 2.0_dp) <= 8.0_dp * eps, dtm - 2.0_dp)
+    end do
+  end subroutine test_monotone
+
+  subroutine test_symmetry()
+    integer :: ig, n, i, ir, nbad
+    real(dp) :: radii(4)
+    type(rod_t) :: rod
+    radii = [1.0e-3_dp, 0.0095_dp, 1.0_dp, 123.456_dp]
+    nbad = 0
+    do ig = 0, 1
+      do ir = 1, 4
+        do n = 1, 200
+          call rod_init(rod, ig, n, radii(ir), a_k, a_rho, a_cp, 10.0_dp, a_tinf, 0.0_dp, a_tinf)
+          do i = 1, n - 1
+            if (.not. same_bits(rod%g_e(i), rod%g_w(i + 1))) nbad = nbad + 1
+          end do
+          if (abs(rod%g_e(n)) > 0.0_dp .or. abs(rod%g_w(1)) > 0.0_dp) nbad = nbad + 1
+        end do
+      end do
+    end do
+    call check('S4 g_e(i) == g_w(i+1) bitwise, n = 1..200, 4 radii, both geometries (violations)', nbad == 0, real(nbad, dp))
+  end subroutine test_symmetry
 
   subroutine test_explicit_stability()
     type(rod_t) :: rod

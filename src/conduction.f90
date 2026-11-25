@@ -63,7 +63,7 @@ module conduction
   end type rod_t
 
   public :: rod_init, rod_step, rod_energy, rod_source_power
-  public :: rod_max_stable_dt, rod_surface_temperature, rod_status_text
+  public :: rod_max_stable_dt, rod_max_monotone_dt, rod_surface_temperature, rod_status_text
 
 contains
 
@@ -311,6 +311,41 @@ contains
     ! amplification factor (1-(1-theta) x)/(1+theta x) >= -1  <=>  x (1-2 theta) <= 2, x = dt*lambda
     dtmax = 2.0_dp / (lam * (1.0_dp - 2.0_dp * theta))
   end function rod_max_stable_dt
+
+  !> Largest dt for which the step matrix of the theta method is entrywise >= 0 (no spurious
+  !> oscillation): B = cap/dt - (1-theta) G >= 0  <=>  dt <= 1/((1-theta) d_max),
+  !> d_max = max_i (g_e+g_w+gb)_i/cap_i  (A = cap/dt + theta G is an M-matrix, so A^-1 >= 0).
+  !> Returns huge() for theta = 1. This is stricter than stability for theta >= 1/2 (e.g. Crank-Nicolson
+  !> is stable for every dt but monotone only up to 2/d_max).
+  function rod_max_monotone_dt(rod, theta, status) result(dtmax)
+    type(rod_t), intent(in) :: rod
+    real(dp), intent(in) :: theta
+    integer, intent(out), optional :: status
+    real(dp) :: dtmax
+    real(dp) :: dmax, gb, den
+    integer :: i
+
+    dtmax = 0.0_dp
+    if (present(status)) status = rod_ok
+    if (.not. allocated(rod%t)) then
+      call reject('rod_max_monotone_dt', rod_err_uninit, 'rod not initialised', status); return
+    end if
+    if (.not. is_unit_interval(theta)) then
+      call reject('rod_max_monotone_dt', rod_err_theta, fmt_r(theta), status); return
+    end if
+    dmax = 0.0_dp
+    do i = 1, rod%n
+      gb = 0.0_dp
+      if (i == rod%n) gb = rod%g_b
+      dmax = max(dmax, (rod%g_e(i) + rod%g_w(i) + gb) / rod%cap(i))
+    end do
+    den = (1.0_dp - theta) * dmax
+    if (den <= tiny(1.0_dp)) then
+      dtmax = huge(1.0_dp)
+    else
+      dtmax = 1.0_dp / den
+    end if
+  end function rod_max_monotone_dt
 
   !> Surface temperature from the flux balance u (T_n - T_inf) = h (Ts - T_inf) = k (T_n - Ts)/(dr/2):
   !> Ts = T_n - (u dr/(2k)) (T_n - T_inf).  For h = 0 (u = 0) this is exactly T_n.

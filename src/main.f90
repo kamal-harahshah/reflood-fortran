@@ -10,7 +10,7 @@ program main
   type(rod_t)   :: rod
   character(len=256) :: infile
   integer  :: nsteps, istep, u
-  real(dp) :: time, loss, dtmax
+  real(dp) :: time, loss, dtmax, dtmono
   ! Energy audit: definitions and the frozen bound live in module energy_audit.
   real(dp), parameter :: eps = epsilon(1.0_dp)
   type(audit_t) :: aud
@@ -30,6 +30,11 @@ program main
   if (inp%theta < 0.5_dp) print '(a,es10.3)', 'stability limit: ', dtmax
   if (inp%dt > dtmax .and. .not. inp%allow_unstable) &
     error stop 'dt exceeds explicit stability limit (set allow_unstable=.true. to override)'
+  dtmono = rod_max_monotone_dt(rod, inp%theta)
+  if (inp%dt > dtmono) then
+    print '(a,es10.3,a)', 'WARNING: dt exceeds the non-oscillation limit ', dtmono, &
+      ' (stable, but the solution may oscillate or go non-monotone)'
+  end if
 
   call input_validate(inp, nsteps)
   call audit_start(aud, rod, inp%theta)
