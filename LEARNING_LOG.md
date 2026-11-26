@@ -79,3 +79,26 @@ documentation. Details and numbers: `docs/model.md`; reports in `reflood-fortran
   already `dt`-scaled `qg_step, ql_step` to `fin_audit_step` while changing only `dt_base`, leaving `R ~ 0`.
   Fixed the mutant harness to scale step fluxes by `dt_base / dt` (new measured ratio `6.131E+09 >= 100`).
 - Eliminated 4 `-Wcompare-reals` warnings in `src/fin1d.f90` and 1 unused-variable warning in `tests/test_fin1d.f90`.
+## 2026-11-26 — V2 Track 2 (Yamanouchi 1968 quench front)
+
+**Implemented:** `src/quench.f90`, `src/main_quench.f90`, `tests/test_quench.f90`, `scripts/plot_v2.py`,
+`docs/v2_model.md`, `docs/v2_criteria_track2.md`, `docs/v2_test_catalogue.md`, `docs/figures/v2_quench_front.png`.
+
+**Paper bibliographic and print checks (`yamanouchi_1968.pdf`):**
+- Verified against page 1 (p. 547): author is **Atsuo YAMANOUCHI** (*J. Nucl. Sci. Technol.*, Vol. 5, No. 11,
+  pp. 547-558, Nov. 1968), correcting the prompt's tentative *T. Yamanouchi* initial.
+- Documented two print typos in the paper (`docs/v2_model.md` Section 6): Eq. (8)' prints its closing parenthesis
+  and radical overbar short of `+ 1`, while algebra from Eq. (8) proves `sqrt(Phi*(Phi + 1))`; Nomenclature
+  tables (pp. 11-12) contain inconsistent units (`A`, `u`, `V`) and duplicate `G_H` / `l` symbols.
+- Documented physical scope caveat: empirical Eq. (11) `h_fb` gives `Bi = 9.39..54.22`, so Track 2 verifies
+  numerical convergence to 1D PDE Eq. (6)/Eq. (8) rather than physical 1D thin-wall validity at high Bi.
+
+**Pre-registration and test outcomes:**
+- All 52 Track 2 checks passed on first execution in both release and `test-debug` with `0` compiler warnings
+  and `0` criterion modifications (`Q3a` max error `0.582% < 5.0%`; `Q3-ref` order `1.135..1.158`; `Q3b` max
+  window diff `0.0415% < 1.5%`; `Q3c` `0` bit mismatches; `Q3d` `|R|/bound <= 1.24e-2`).
+- Two local T2-D demo/plot fixes: removed erroneous `status=st` keywords from `fin_audit_*` calls in `src/main_quench.f90`
+  (caught on initial compile), and moved the Panel (c) legend in `scripts/plot_v2.py` to `upper right` (`ylim=(0.22, 35.0)`)
+  after visual inspection showed overlap with the `Low-Bi = 0.05` data marker.
+- Unified V2 catalogue (`docs/v2_test_catalogue.md`): 39 families, 158 checks, 0 failing; V1 `test_conduction` remains
+  bit-identical to `v1.0` (`phase8_release_test.txt`).

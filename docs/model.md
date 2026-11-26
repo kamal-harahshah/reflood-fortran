@@ -231,8 +231,11 @@ dt = 1e-5 (self-convergence), so spatial error cancels.
 - Policy: analytical.f90 is NOT changed in V1 (frozen by hash). Any fix (analytic sign selection for g(lo), upper bound on n given Bi, input validation with status codes) goes into a NEW module in V2.
 - REFERENCE NEEDED (not verified against a source by the reviewer): Carslaw-Jaeger and Incropera citations in the header of analytical.f90; the tabulated first root zeta_1=0.8603 for Bi=1 (Incropera Table 5.1, to be checked by the author); the Bi->0 and Bi->infinity limit formulas (derived by the reviewer).
 
-## V2 Track 1 cross-reference
+## V2 cross-reference
 
-- The six V1 limits listed in "V1 limits that V2 must lift" above are lifted by the V2 Track 1 axial fin modules
-  `src/fin1d.f90` and `src/fin1d_audit.f90`, documented in `docs/v2_numerical_design.md`,
+- **Track 1 (generic 1D axial fin solver):** The six V1 limits listed in "V1 limits that V2 must lift" above are
+  lifted by `src/fin1d.f90` and `src/fin1d_audit.f90`, documented in `docs/v2_numerical_design.md`,
   `docs/v2_criteria_track1.md`, and `docs/v2_test_catalogue.md`.
+- **Track 2 (Yamanouchi 1968 quench front):** Layered on top of Track 1 in `src/quench.f90` and `src/main_quench.f90`,
+  documented in `docs/v2_model.md`, `docs/v2_criteria_track2.md`, `docs/v2_test_catalogue.md`, and plotted in
+  `docs/figures/v2_quench_front.png`.
