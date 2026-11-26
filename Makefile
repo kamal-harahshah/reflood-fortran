@@ -19,7 +19,7 @@ RELEASE := -O2 $(FP) $(WARN)
 DEBUG   := -O0 -g $(FP) $(WARN) -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow
 
 # Compilation order matters for modules: list dependencies first.
-LIB := src/kinds.f90 src/analytical.f90 src/conduction.f90 src/energy_audit.f90 src/io.f90 src/fin1d.f90 src/fin1d_audit.f90
+LIB := src/kinds.f90 src/analytical.f90 src/conduction.f90 src/energy_audit.f90 src/io.f90 src/fin1d.f90 src/fin1d_audit.f90 src/quench.f90
 SRC := $(LIB) src/main.f90
 OBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(SRC))
 
@@ -47,6 +47,7 @@ $(BUILD)/energy_audit.o: $(BUILD)/conduction.o
 $(BUILD)/io.o: $(BUILD)/conduction.o
 $(BUILD)/fin1d.o: $(BUILD)/kinds.o $(BUILD)/energy_audit.o
 $(BUILD)/fin1d_audit.o: $(BUILD)/kinds.o $(BUILD)/fin1d.o $(BUILD)/energy_audit.o
+$(BUILD)/quench.o: $(BUILD)/kinds.o $(BUILD)/fin1d.o
 $(BUILD)/main.o: $(BUILD)/io.o $(BUILD)/conduction.o $(BUILD)/energy_audit.o
 
 # Tests: each tests/test_*.f90 is a program linked against the library objects.
