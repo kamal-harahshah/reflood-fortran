@@ -141,7 +141,8 @@ QUENCH_SPECS = [
     ('Q3b', 'test_q3a_grid', "Q3b ", 'Q3b    :', 'Window independence |u_W1 - u_W2|/u_W2 < 0.015 (13 cases)', 'rel diff < 0.015', r'^Q3b ', 'le', 0.015, '{:.3g}', False, False),
     ('Q3c', 'test_q3c_mapping', "Q3c mapping", 'Q3c    :', 'Quench off (h_fb=0) == Track 1 fin1d bitwise', '0 bit mismatches', r'^Q3c ', 'zero', None, '{:.3g}', False, False),
     ('Q3d', 'test_q3d_energy', "Q3d quench energy", 'Q3d    :', 'Energy residual of moving quench front under frozen bound', '|R|/bound <= 1', r'^Q3d ', 'le', 1.0, '{:.3g}', False, False),
-    ('Q3e-an', 'test_q3e_analytical_and_validation', "Q3e Eq.(7)", 'Q3e    :', 'quench_yamanouchi_speed satisfies Eq.(7) and Eq.(9) asymptote', 'exact within tol', r'^Q3e (Eq|asymp)', 'le', 1e-3, '{:.3g}', False, False),
+    ('Q3e-eq7', 'test_q3e_analytical_and_validation', "Q3e Eq.(7)", 'Q3e    :', 'quench_yamanouchi_speed satisfies Yamanouchi Eq.(7)', 'rel diff <= 10*eps (2.22e-15)', r'^Q3e Eq', 'le', 2.220446049250313e-15, '{:.3g}', False, False),
+    ('Q3e-asymp', 'test_q3e_analytical_and_validation', "Q3e asymptote", 'Q3e    :', 'quench_yamanouchi_speed approaches Eq.(9) at Phi=1000', 'rel diff <= 6e-4', r'^Q3e asymp', 'le', 6.0e-4, '{:.3g}', False, False),
     ('Q3e-val', 'test_q3e_analytical_and_validation', "Q3e quench_init", 'Q3e    :', 'Quench input validation status codes', 'expected status code', r'^Q3e (quench_init|quench_step)', 'zero', None, '{:.3g}', True, False),
 ]
 

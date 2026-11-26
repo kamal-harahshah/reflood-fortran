@@ -1,6 +1,6 @@
 # V2 Test Catalogue
 
-Generated automatically by `tools/gen_catalogue_v2.py` from `tests/test_fin1d.f90` (SHA-256 `060eee0871ab2aee8921777104c4f3e153f725e82e773b4d9720d23bbc00ff5e`) and the outputs of `make test` (release) and `make test-debug` (runtime checks + FPE traps verified identical in check names and statuses).
+Generated automatically by `tools/gen_catalogue_v2.py` from `tests/test_fin1d.f90` (SHA-256 `060eee0871ab2aee8921777104c4f3e153f725e82e773b4d9720d23bbc00ff5e`) and `tests/test_quench.f90` (SHA-256 `01327f1a2f14ea052c20f24f98ec62f99cc2e7212ec7fcc92610bdd24a8569d4`) and the outputs of `make test` (release) and `make test-debug` (runtime checks + FPE traps verified identical in check names and statuses).
 Do not edit by hand.
 
 * Measured (worst) = largest error/ratio across the family, or smallest value for `ge` criteria, or `[min..max]` for window criteria.
@@ -37,5 +37,15 @@ Do not edit by hand.
 | Q5b | tests/test_fin1d.f90:916 (`test_q5b_fp_environment`:941) | IEEE FP flags clear & halting modes unchanged (init & step) | 0 flag/mode changes | tests/test_fin1d.f90:24 | status/behaviour ok | - | PASS (10) |
 | Q5c | tests/test_fin1d.f90:1002 (`test_q5c_acceptance_region`:990) | Acceptance region across {1e-10, 1, 1e10} (17496 checks) | violations = 0 | tests/test_fin1d.f90:25 | 0 violations | - | PASS (1) |
 | Q5d | tests/test_fin1d.f90:1074 (`test_q5d_random_sweep`:1034) | 40000-sample random sweep (20k fin_init + 20k fin_step) | 0 FPE traps, 0 violations | tests/test_fin1d.f90:26 | 0 violations | - | PASS (2) |
+| Q3a | tests/test_quench.f90:172 (`test_q3a_grid`:152) | Quench speed vs Yamanouchi Eq. (8) across 13-case grid | \|u_num - u_an\|/u_an < 0.05 | tests/test_quench.f90:4 | 0.00582 | 8.6 | PASS (13) |
+| Q3-ref-mon | tests/test_quench.f90:208 (`test_q3_refinement`:189) | Quench speed error decreases monotonically with refinement | monotone decrease | tests/test_quench.f90:6 | status/behaviour ok | - | PASS (2) |
+| Q3-ref-ord | tests/test_quench.f90:209 (`test_q3_refinement`:189) | Quench front spatial convergence order (finest pair) | 0.75 < p < 1.30 | tests/test_quench.f90:6 | 1.135..1.158 | 0.142 | PASS (2) |
+| Q3-ref-fin | tests/test_quench.f90:210 (`test_q3_refinement`:189) | Quench refinement finest-level speed error < 0.05 | rel err < 0.05 | tests/test_quench.f90:6 | 0.00556 | 8.99 | PASS (2) |
+| Q3b | tests/test_quench.f90:161 (`test_q3a_grid`:152) | Window independence \|u_W1 - u_W2\|/u_W2 < 0.015 (13 cases) | rel diff < 0.015 | tests/test_quench.f90:8 | 0.000415 | 36.1 | PASS (13) |
+| Q3c | tests/test_quench.f90:224 (`test_q3c_mapping`:214) | Quench off (h_fb=0) == Track 1 fin1d bitwise | 0 bit mismatches | tests/test_quench.f90:9 | 0 violations | - | PASS (2) |
+| Q3d | tests/test_quench.f90:284 (`test_q3d_energy`:271) | Energy residual of moving quench front under frozen bound | \|R\|/bound <= 1 | tests/test_quench.f90:10 | 0.0124 | 80.6 | PASS (4) |
+| Q3e-eq7 | tests/test_quench.f90:304 (`test_q3e_analytical_and_validation`:288) | quench_yamanouchi_speed satisfies Yamanouchi Eq.(7) | rel diff <= 10*eps (2.22e-15) | tests/test_quench.f90:11 | 8.53e-16 | 2.6 | PASS (5) |
+| Q3e-asymp | tests/test_quench.f90:311 (`test_q3e_analytical_and_validation`:288) | quench_yamanouchi_speed approaches Eq.(9) at Phi=1000 | rel diff <= 6e-4 | tests/test_quench.f90:11 | 0.0005 | 1.2 | PASS (1) |
+| Q3e-val | tests/test_quench.f90:318 (`test_q3e_analytical_and_validation`:288) | Quench input validation status codes | expected status code | tests/test_quench.f90:11 | status/behaviour ok | - | PASS (8) |
 
-Total V2 checks: 106; families: 29; failing: 0.
+Total V2 checks: 158; families: 39; failing: 0.
