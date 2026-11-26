@@ -60,3 +60,22 @@ documentation. Details and numbers: `docs/model.md`; reports in `reflood-fortran
 **Owner's review/learning:** pending - owner has not yet reviewed this session's work.
 
 **Next:** owner review of V1 and of the commit plan; then `src/analytical.f90` review; then V2.
+
+## 2026-11-26 — V2 Track 1 (`fin1d` and `fin1d_audit`)
+
+**Implemented:** `src/fin1d.f90`, `src/fin1d_audit.f90`, `tests/test_fin1d.f90`, `tools/gen_catalogue_v2.py`,
+`docs/v2_numerical_design.md`, `docs/v2_criteria_track1.md`, `docs/v2_test_catalogue.md`.
+
+**Disclosed wording correction (design summary table):**
+- In `docs/v2_numerical_design.md` Section 8 (`L106`), the summary table wrote `12.25 - theta_k` while the
+  derived frozen bound in `docs/v2_criteria_track1.md` and `src/fin1d_audit.f90` uses `12.25 - 1.25 * theta_k`.
+
+**Defects caught on first T1-B test run and fixed (no criterion edited or loosened):**
+- `Q5a` failed on `fin_max_stable_dt(theta=0.5)` and `fin_max_monotone_dt(theta=1.0)`: `fin_dmax_compute` in
+  `src/fin1d.f90` declared `intent(out), optional :: status` without setting `status = fin_ok` on entry,
+  making the caller's `status` undefined on success. Fixed by assigning `if (present(status)) status = fin_ok`
+  at entry of `fin_dmax_compute`.
+- `Q2-M4b` failed on first run (`|R|/bound = 1.067E-03` < `100`): the test harness mutant `mut_mode == 4` passed
+  already `dt`-scaled `qg_step, ql_step` to `fin_audit_step` while changing only `dt_base`, leaving `R ~ 0`.
+  Fixed the mutant harness to scale step fluxes by `dt_base / dt` (new measured ratio `6.131E+09 >= 100`).
+- Eliminated 4 `-Wcompare-reals` warnings in `src/fin1d.f90` and 1 unused-variable warning in `tests/test_fin1d.f90`.

@@ -230,3 +230,9 @@ dt = 1e-5 (self-convergence), so spatial error cancels.
 - Truncation: the routine does not compute a neglected-term bound; N is chosen by the caller. Estimated tail after N=200 terms is below exp(-(199 pi)^2 Fo), below 1e-16 for Fo >= 9.5e-5. At Fo=0 the series is a Fourier series of a step function and converges slowly (N=10: 0.99889; N=200: 0.9999974543; N=2000: 0.99999997466).
 - Policy: analytical.f90 is NOT changed in V1 (frozen by hash). Any fix (analytic sign selection for g(lo), upper bound on n given Bi, input validation with status codes) goes into a NEW module in V2.
 - REFERENCE NEEDED (not verified against a source by the reviewer): Carslaw-Jaeger and Incropera citations in the header of analytical.f90; the tabulated first root zeta_1=0.8603 for Bi=1 (Incropera Table 5.1, to be checked by the author); the Bi->0 and Bi->infinity limit formulas (derived by the reviewer).
+
+## V2 Track 1 cross-reference
+
+- The six V1 limits listed in "V1 limits that V2 must lift" above are lifted by the V2 Track 1 axial fin modules
+  `src/fin1d.f90` and `src/fin1d_audit.f90`, documented in `docs/v2_numerical_design.md`,
+  `docs/v2_criteria_track1.md`, and `docs/v2_test_catalogue.md`.
