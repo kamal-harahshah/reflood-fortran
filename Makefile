@@ -10,7 +10,8 @@ ifeq ($(origin FC),default)
   FC := gfortran
 endif
 BUILD   := build
-TARGET  := $(BUILD)/reflood
+TARGET        := $(BUILD)/reflood
+QUENCH_TARGET := $(BUILD)/reflood_quench
 
 WARN    := -std=f2018 -Wall -Wextra -pedantic -Wconversion -Wimplicit-interface
 # No FMA contraction: the energy-residual bound (docs/model.md) assumes one rounding per operation.
@@ -25,7 +26,7 @@ OBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(SRC))
 
 FFLAGS ?= $(RELEASE)
 
-.PHONY: all debug run test test-debug clean
+.PHONY: all debug run test test-debug quench clean
 all: $(TARGET)
 
 debug:
@@ -49,6 +50,7 @@ $(BUILD)/fin1d.o: $(BUILD)/kinds.o $(BUILD)/energy_audit.o
 $(BUILD)/fin1d_audit.o: $(BUILD)/kinds.o $(BUILD)/fin1d.o $(BUILD)/energy_audit.o
 $(BUILD)/quench.o: $(BUILD)/kinds.o $(BUILD)/fin1d.o
 $(BUILD)/main.o: $(BUILD)/io.o $(BUILD)/conduction.o $(BUILD)/energy_audit.o
+$(BUILD)/main_quench.o: $(BUILD)/kinds.o $(BUILD)/fin1d.o $(BUILD)/fin1d_audit.o $(BUILD)/quench.o
 
 # Tests: each tests/test_*.f90 is a program linked against the library objects.
 LIBOBJ := $(patsubst src/%.f90,$(BUILD)/%.o,$(LIB))
@@ -66,6 +68,11 @@ test: $(TESTS)
 test-debug:
 	$(MAKE) clean
 	$(MAKE) FFLAGS="$(DEBUG)" test
+
+quench: $(QUENCH_TARGET)
+
+$(QUENCH_TARGET): $(BUILD)/main_quench.o $(LIBOBJ)
+	$(FC) $(FFLAGS) -J$(BUILD) -o $@ $^
 
 run: all
 	./$(TARGET)
