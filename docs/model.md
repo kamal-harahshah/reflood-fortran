@@ -205,3 +205,28 @@ dt = 1e-5 (self-convergence), so spatial error cancels.
     root is verified numerically in the tests, the solution form is not referenced).
 13. Backward-Euler slowest-mode factor 1/(1 + lambda_min dt) and contraction of successive differences (derived in the
     test header, no reference).
+
+## Oracle (analytical.f90) review
+
+- Scope: src/analytical.f90 (66 lines, unchanged since backup_v1, SHA-256 5ce26b3d...) contains slab_eigenvalue (lines 17-38), slab_transient (43-56), cylinder_steady_source (60-64). The insulated-rod cases (I5, I6) use their own references inside tests/test_conduction.f90 (discrete cosine mode; bessel_j0/bessel_j1 of gfortran).
+- Formulas implemented: slab_eigenvalue returns the n-th positive root zeta_n of zeta*tan(zeta)=Bi, found by 200 bisection steps on g(zeta)=zeta*sin(zeta)-Bi*cos(zeta) in ((n-1)pi, (n-1)pi+pi/2); slab_transient returns sum_n C_n exp(-zeta_n^2 Fo) cos(zeta_n x/L) with C_n = 4 sin(zeta_n)/(2 zeta_n + sin(2 zeta_n)); cylinder_steady_source returns T = T_inf + qR/(2h) + q(R^2-r^2)/(4k).
+- Independent check (method): comparison against a 50-digit bisection of the same equation written by the reviewer (independent of the Fortran code and of floating-point arithmetic; NOT independent of the equation itself). Result: relative difference <= 1.5e-16 for Bi in {1e-8,1e-4,1e-2,1,10,1e4,1e8,1e300}, n=1..3, and n=50, n=200 at Bi=1; slab_transient with N=200 matches the 50-digit series to 1.2e-16 for Bi in {1,10,1e8}, Fo in {0.2,0.3}, x/L in {0,0.5,1}. bessel_j1(3.8317059702075123) = -6.1e-17 and bessel_j0(2.404825557695773) = -6.1e-17 (zeros agree with scipy.special.jn_zeros 1.18.1 to printed digits). Bi->0 limit zeta_1/sqrt(Bi)=0.9999999983 at Bi=1e-8; Bi->infinity: series equals the Dirichlet limit to 3e-9 at Bi=1e8 (order 1/Bi).
+- Domain of validity as used by the tests: Bi in {1, 10, 1e8}; n <= 200; Fo in {0.2, 0.3}; N = 200; x/L in [0,1]; h>0, k>0, 0<=r<=R. Inside this domain all values match the independent reference as stated above.
+- Findings outside that domain (none is exercised by any test; the file has no status codes and no error stop):
+
+| # | Case | Behaviour | Class |
+| --- | --- | --- | --- |
+| 1 | Bi very small with large n (Bi=1e-12, n=200; also 1e-14); condition Bi <~ 4e-16*(n-1)^2 | returns the wrong root silently (relative error 2.5e-3 on zeta_200 ~ 625: the other end of the bracket); cause: rounded pi makes sin((n-1)pi) ~ (n-1)*1.2e-16, so lo*sin(lo) dominates Bi*cos(lo) in the sign of g(lo); Bi >= 1e-10 is correct at n=200 | latent defect (outside tested domain) |
+| 2 | Bi < 0 (e.g. -1) | returns bracket ends (pi/2, 3pi/2, ...), not roots | risk |
+| 3 | n < 1 | returns -pi/2, -3pi/2 | risk |
+| 4 | Bi = NaN or Inf | NaN gives pi/2 (wrong); Inf gives pi/2 (correct by coincidence) | risk |
+| 5 | nterms < 1 | returns 0 | risk |
+| 6 | Fo < 0 | returns about -3.7e151 (exponent blows up; may trap under test-debug overflow trap) | risk |
+| 7 | x/L outside [-1,1] | returns the continued series value (-0.756 at x=3) | risk |
+| 8 | cylinder: h=0 or k=0 | returns Infinity (division by zero; traps under test-debug) | risk |
+| 9 | cylinder: r > R | returns a value without physical meaning (299.75 at r=2R) | risk |
+| 10 | Bi < ~1e-100 | zeta_1 loses relative accuracy (absolute resolution ~1e-60): Bi=1e-100 gives 1.00000000000492e-50 instead of 1e-50; Bi <= 1e-150 gives 4.9e-61 (floor) | note |
+
+- Truncation: the routine does not compute a neglected-term bound; N is chosen by the caller. Estimated tail after N=200 terms is below exp(-(199 pi)^2 Fo), below 1e-16 for Fo >= 9.5e-5. At Fo=0 the series is a Fourier series of a step function and converges slowly (N=10: 0.99889; N=200: 0.9999974543; N=2000: 0.99999997466).
+- Policy: analytical.f90 is NOT changed in V1 (frozen by hash). Any fix (analytic sign selection for g(lo), upper bound on n given Bi, input validation with status codes) goes into a NEW module in V2.
+- REFERENCE NEEDED (not verified against a source by the reviewer): Carslaw-Jaeger and Incropera citations in the header of analytical.f90; the tabulated first root zeta_1=0.8603 for Bi=1 (Incropera Table 5.1, to be checked by the author); the Bi->0 and Bi->infinity limit formulas (derived by the reviewer).
