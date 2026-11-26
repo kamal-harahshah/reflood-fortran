@@ -41,12 +41,13 @@ contains
   !> T = t_sat for x_cell <= x_seed and T = t_inf for x_cell > x_seed.
   subroutine quench_init(q, n, dx, k, rho, cp, delta, perimeter, bc_left, t_left, &
                          bc_right, t_right, h_fb, t_sat, t_0, t_inf, x_seed, status)
-    type(quench_t), intent(out) :: q
+    type(quench_t), intent(inout) :: q
     integer,  intent(in) :: n, bc_left, bc_right
     real(dp), intent(in) :: dx(:), k, rho, cp, delta, perimeter
     real(dp), intent(in) :: t_left, t_right, h_fb, t_sat, t_0, t_inf, x_seed
     integer,  intent(out), optional :: status
 
+    type(fin_t) :: tmp_fin
     integer :: st, i
 
     if (present(status)) status = quench_ok
@@ -62,23 +63,25 @@ contains
     if (.not. ieee_is_finite(t_inf) .or. .not. (t_inf > t_0)) then
       call reject('quench_init', quench_err_tinf, status); return
     end if
-    if (.not. ieee_is_finite(x_seed)) then
+    if (.not. is_positive(x_seed)) then
       call reject('quench_init', quench_err_xseed, status); return
     end if
 
-    call fin_init(q%fin, n, dx, k, rho, cp, delta, perimeter, bc_left, t_left, &
+    call fin_init(tmp_fin, n, dx, k, rho, cp, delta, perimeter, bc_left, t_left, &
                   bc_right, t_right, t_inf, status=st)
     if (st /= fin_ok) then
       call reject('quench_init', st, status); return
     end if
-    if (.not. (x_seed > 0.0_dp .and. x_seed < q%fin%length)) then
+    if (.not. (x_seed > 0.0_dp .and. x_seed < tmp_fin%length)) then
       call reject('quench_init', quench_err_xseed, status); return
     end if
 
+    q%fin = tmp_fin
     q%h_fb = h_fb
     q%t_sat = t_sat
     q%t_0 = t_0
     q%t_inf = t_inf
+    if (allocated(q%h_sink)) deallocate(q%h_sink)
     allocate(q%h_sink(n))
     do i = 1, n
       q%fin%t(i) = merge(t_sat, t_inf, q%fin%x_cell(i) <= x_seed)
@@ -89,7 +92,7 @@ contains
   !> Uniform-grid wrapper for quench_init.
   subroutine quench_init_uniform(q, n, length, k, rho, cp, delta, perimeter, bc_left, t_left, &
                                  bc_right, t_right, h_fb, t_sat, t_0, t_inf, x_seed, status)
-    type(quench_t), intent(out) :: q
+    type(quench_t), intent(inout) :: q
     integer,  intent(in) :: n, bc_left, bc_right
     real(dp), intent(in) :: length, k, rho, cp, delta, perimeter
     real(dp), intent(in) :: t_left, t_right, h_fb, t_sat, t_0, t_inf, x_seed
@@ -132,7 +135,10 @@ contains
     q_loss_step = 0.0_dp
     q_gen_abs_step = 0.0_dp
     if (present(status)) status = quench_ok
-    if (.not. allocated(q%fin%t)) then
+    if (.not. allocated(q%fin%t) .or. .not. allocated(q%h_sink) .or. .not. allocated(q%fin%cap)) then
+      call reject('quench_step', quench_err_uninit, status); return
+    end if
+    if (size(q%h_sink) /= q%fin%n) then
       call reject('quench_step', quench_err_uninit, status); return
     end if
     call update_hsink(q)
@@ -165,7 +171,7 @@ contains
 
     xf = 0.0_dp
     found = .false.
-    if (.not. allocated(q%fin%t)) return
+    if (.not. allocated(q%fin%t) .or. .not. allocated(q%fin%x_cell) .or. .not. allocated(q%h_sink)) return
     do i = 1, q%fin%n - 1
       t1 = q%fin%t(i)
       t2 = q%fin%t(i + 1)
