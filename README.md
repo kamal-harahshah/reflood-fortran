@@ -65,3 +65,10 @@ assumptions · `learning/` exercises · `LEARNING_LOG.md` session record.
 ## Assumptions and limitations
 
 V1: constant properties, uniform source, uniform grid, no cladding/gap. h and T_inf are fixed at initialisation (time-dependent values are V2 work). Cylinder transient with h > 0 has no analytical reference (only the insulated cylinder is checked against a Bessel-mode solution).
+
+## AI assistance and verification
+
+The design decisions, acceptance criteria and review gates of this project were set and reviewed by the author (Kamal Harahshah).
+The code was written with AI coding assistants (Claude Code, Anthropic) under that review.
+Acceptance criteria were fixed before test runs; every later change of a criterion is disclosed (see LEARNING_LOG.md and docs/test_catalogue.md).
+All numbers quoted in the documentation are reproducible with `make test` and `make test-debug`.
