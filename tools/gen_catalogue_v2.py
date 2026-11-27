@@ -130,6 +130,16 @@ FIN_SPECS = [
     ('Q5b', 'test_q5b_fp_environment', "Q5b-init ", 'Q5b    :', 'IEEE FP flags clear & halting modes unchanged (init & step)', '0 flag/mode changes', r'^Q5b-', 'zero', None, '{:.3g}', True, False),
     ('Q5c', 'test_q5c_acceptance_region', "Q5c acceptance region", 'Q5c    :', 'Acceptance region across {1e-10, 1, 1e10} (17496 checks)', 'violations = 0', r'^Q5c ', 'zero', None, '{:.3g}', False, False),
     ('Q5d', 'test_q5d_random_sweep', "Q5d-init 20000", 'Q5d    :', '40000-sample random sweep (20k fin_init + 20k fin_step)', '0 FPE traps, 0 violations', r'^Q5d-', 'zero', None, '{:.3g}', False, False),
+    # --- POST-AUDIT (docs/v2_audit_addendum.md; added after independent audit, NOT pre-registered) ---
+    ('A3a-temp-di', 'test_a3_perimeter', "A3a-temp dir/ins", 'A3a :', 'Post-audit: steady dir/ins at P in {0.5,2,7.3} vs analytical', 'rel err < 1e-4', r'^A3a-temp dir/ins ', 'le', 1e-4, '{:.3g}', False, False),
+    ('A3a-en-di', 'test_a3_perimeter', "A3a-en dir/ins", 'A3a :', 'Post-audit: stored energy dir/ins at P in {0.5,2,7.3} vs E_exact(P)', 'rel err < 1e-4', r'^A3a-en ', 'le', 1e-4, '{:.3g}', False, False),
+    ('A3a-temp-dd', 'test_a3_perimeter', "A3a-temp dir/dir", 'A3a :', 'Post-audit: steady dir/dir at P in {0.5,2,7.3} vs analytical', 'rel err < 1e-4', r'^A3a-temp dir/dir ', 'le', 1e-4, '{:.3g}', False, False),
+    ('A3a-src-T', 'test_a3_perimeter', "A3a-src T", 'A3a :', 'Post-audit: insulated+source exact T at P in {0.5,2,7.3}', '|T - Tex|/(eps*Tex) <= 100', r'^A3a-src T ', 'le', 100.0, '{:.3g}', False, False),
+    ('A3a-src-qg', 'test_a3_perimeter', "A3a-src q_gen", 'A3a :', 'Post-audit: q_gen_step exact at P in {0.5,2,7.3}', '|q - Q|/(eps*Q) <= 100', r'^A3a-src q_gen ', 'le', 100.0, '{:.3g}', False, False),
+    ('A3a-src-ql', 'test_a3_perimeter', "A3a-src q_loss", 'A3a :', 'Post-audit: q_loss_step exact at P in {0.5,2,7.3}', '|q - Q|/(eps*Q) <= 100', r'^A3a-src q_loss ', 'le', 100.0, '{:.3g}', False, False),
+    ('A4-fin-step', 'test_a4_fin_validation', "A4 fin_step t_f=+Inf", 'A4  :', 'Post-audit: fin_step t_f/qvol/dt rejection codes, state untouched', 'expected status code', r'^A4 fin_step ', 'zero', None, '{:.3g}', True, False),
+    ('A4-fin-lg', 'test_a4_fin_validation', "A4 fin_lambda_g uninit", 'A4  :', 'Post-audit: fin_lambda_g validation and parity with 2/fin_max_stable_dt', 'expected status code / 10*eps parity', r'^A4 fin_lambda_g ', 'zero', None, '{:.3g}', True, False),
+    ('A4-fin-init', 'test_a4_fin_validation', "A4 fin_init failed (n=0)", 'A4  :', 'Post-audit: failed fin_init/fin_init_uniform leaves prior state bitwise intact', 'state unchanged', r'^A4 fin_init', 'zero', None, '{:.3g}', True, False),
 ]
 
 
@@ -144,6 +154,17 @@ QUENCH_SPECS = [
     ('Q3e-eq7', 'test_q3e_analytical_and_validation', "Q3e Eq.(7)", 'Q3e    :', 'quench_yamanouchi_speed satisfies Yamanouchi Eq.(7)', 'rel diff <= 10*eps (2.22e-15)', r'^Q3e Eq', 'le', 2.220446049250313e-15, '{:.3g}', False, False),
     ('Q3e-asymp', 'test_q3e_analytical_and_validation', "Q3e asymptote", 'Q3e    :', 'quench_yamanouchi_speed approaches Eq.(9) at Phi=1000', 'rel diff <= 6e-4', r'^Q3e asymp', 'le', 6.0e-4, '{:.3g}', False, False),
     ('Q3e-val', 'test_q3e_analytical_and_validation', "Q3e quench_init", 'Q3e    :', 'Quench input validation status codes', 'expected status code', r'^Q3e (quench_init|quench_step)', 'zero', None, '{:.3g}', True, False),
+    # --- POST-AUDIT (docs/v2_audit_addendum.md; added after independent audit, NOT pre-registered) ---
+    ('A1', 'test_a1_quench_d1', "A1 uninit quench_step", 'A1  :', 'Post-audit D1: no crash and non-ok status after any rejected quench_init', 'status non-ok, no crash', r'^A1 ', 'zero', None, '{:.3g}', True, False),
+    ('A2a', 'test_a2_front_position', "A2a ", 'A2  :', 'Post-audit: absolute front position vs x_seed + u_an*t', '|xf - xex| / (0.025*u*t + 1.5*dx) <= 1', r'^A2a ', 'le', 1.0, '{:.3g}', False, False),
+    ('A2-ref', 'test_a2_front_position', "A2-ref monotone", 'A2  :', 'Post-audit: absolute position error decreases with refinement', 'monotone decrease', r'^A2-ref ', 'zero', None, '{:.3g}', True, False),
+    ('A2b', 'test_a2_front_position', "A2b uniform interp", 'A2  :', 'Post-audit: quench_front_position on 3 hand-computed profiles', '|xf - x_exact| <= 10*eps', r'^A2b ', 'le', 1.0, '{:.3g}', False, False),
+    ('A3b-speed', 'test_a3_quench_perimeter', "A3b-speed", 'A3b :', 'Post-audit: quench speed at P in {0.5,2,7.3}', '|u_num - u_an|/u_an < 0.05', r'^A3b-speed ', 'le', 0.05, '{:.3g}', False, False),
+    ('A3b-win', 'test_a3_quench_perimeter', "A3b-win", 'A3b :', 'Post-audit: window independence at P in {0.5,2,7.3}', 'rel diff < 0.015', r'^A3b-win ', 'le', 0.015, '{:.3g}', False, False),
+    ('A3b-aud', 'test_a3_quench_perimeter', "A3b-aud", 'A3b :', 'Post-audit: energy audit at P in {0.5,2,7.3}', '|R|/bound <= 1', r'^A3b-aud ', 'le', 1.0, '{:.3g}', False, False),
+    ('A3b-E', 'test_a3_quench_perimeter', "A3b-scale E", 'A3b :', 'Post-audit: E(P)/(P*E(1)) = 1 (threshold amended post-result: docs/v2_audit_amendment_r1.md; original 1e-12 FAILED at P=7.3, 2.035e-12)', '|E(P)/(P E(1)) - 1| <= 1e-10', r'^A3b-scale E ', 'le', 1e-10, '{:.3g}', False, False),
+    ('A3b-Q', 'test_a3_quench_perimeter', "A3b-scale Qloss", 'A3b :', 'Post-audit: Q_loss(P)/(P*Q_loss(1)) = 1', '|Q(P)/(P Q(1)) - 1| <= 1e-10', r'^A3b-scale Qloss ', 'le', 1e-10, '{:.3g}', False, False),
+    ('A4-q', 'test_a4_quench_validation', "A4 qinit t_sat=+Inf", 'A4  :', 'Post-audit: complete quench validation codes and state preserved after failed init', 'expected status code / state unchanged', r'^A4 q', 'zero', None, '{:.3g}', True, False),
 ]
 
 

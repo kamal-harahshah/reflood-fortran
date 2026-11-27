@@ -102,3 +102,38 @@ documentation. Details and numbers: `docs/model.md`; reports in `reflood-fortran
   after visual inspection showed overlap with the `Low-Bi = 0.05` data marker.
 - Unified V2 catalogue (`docs/v2_test_catalogue.md`): 39 families, 158 checks, 0 failing; V1 `test_conduction` remains
   bit-identical to `v1.0` (`phase8_release_test.txt`).
+
+## 2026-11-27 — V2 independent audit (post-audit criteria A1-A5)
+
+An independent audit of commit `a64fab3` was handled with criteria written, hashed and committed **before** any fix or
+test (`docs/v2_audit_addendum.md`, SHA-256 `bdfe50f0...3d515`; post-audit, **not** pre-registered). The five frozen V2
+pre-registration documents were not edited.
+
+| Finding | Handling |
+| --- | --- |
+| D1: `quench_step` crash after a rejected `quench_init` (partial allocation) | Fixed at `604b474` (validate before allocating; `quench_step` guard). Regression test A1 (all rejection reasons, release and `-fcheck=all -ffpe-trap`). |
+| B: no absolute front-position test (a constant offset would pass the slope-only tests) | Test A2: exact travelling-wave initial condition, `\|xf - (x_seed + u_an t)\| <= 0.025 u_an t + 1.5 dx`; monotone refinement; interpolation unit test exact to `10 eps`. Mutation (one-cell shift) detected. |
+| C: `perimeter != 1` never tested | Tests A3a (`fin1d`) and A3b (quench) at `P in {0.5, 2, 7.3}`. Mutations "drop perimeter globally" and "drop perimeter in `area_lat` only" detected with margin `>= 5e9` against the final threshold. |
+| Validation gaps (`Q3e-val`, `Q5a`) | Test A4 (NaN/Inf/zero/negative inputs, exact status codes, state bitwise unchanged after failed init). |
+| Overclaim: "13 cases covering Bi 0.05..54.22" | The normalised problem depends on `Phi`, `dx/l_fin`, `C_f` only: 4 independent `Phi` values; 0 of 13 runs satisfy all paper assumptions at once. README corrected, `docs/v2_errata.md` written; A5 table (informational) shows error grows with `dx/l_fin` (0.29% .. 16.6%). |
+| `theta` scope | `quench_step` accepts `theta in [0,1]`; the justification holds for `theta = 1` only. Stated in README. |
+
+**Two further real code defects found by A4 (fixed, `b8b9e8f`):**
+1. `fin_init` / `fin_init_uniform` declared `intent(out) :: fin`, which deallocates an already-initialised object on entry, so a
+   *rejected* call destroyed valid state (violating `docs/v2_criteria_track1.md:165`). Now `intent(inout)`, deallocation deferred
+   until after validation.
+2. `quench_init` combined `ieee_is_finite` with an ordered comparison in one condition; with NaN input the comparison raised
+   SIGFPE under `-ffpe-trap=invalid`. The finiteness checks are now separate and come first.
+
+**Failed criterion, kept on record:** `A3b-scale E P=7.3: measured 2.035E-12 vs pre-registered 1.0e-12: FAILED`.
+Decision (user, option A): threshold changed to `1.0e-10` in a **post-result amendment, disclosed**
+(`docs/v2_audit_amendment_r1.md`, SHA-256 `60c16f7d...b8fb`, committed at `303dab4` before the test was edited). Evidence re-measured
+independently: double `+3.0e-12` at peak vs real128 `-9e-30` (18 orders lower), identical switching history, so the residual
+is rounding noise, not a perimeter-scaling defect. The explanation that the error accumulates mainly in the dry region (which
+shrinks as the front advances) is supported by the data, not proven. The proposals `4*N_steps*eps` (invalid: `|E|/(k eps)`
+exceeds 4 at early steps) and an unsupported `1e-10` were not used. Honest note: the sibling check `A3b-scale Qloss` passes its
+`1e-10` with only margin 2.98 (measured `3.35e-11`).
+
+Lessons: (i) `intent(out)` on derived types with allocatable components is a silent state-destroyer on error paths; (ii) a
+single compound condition with NaN can trap before the guard is evaluated; (iii) a threshold derived without a measurement of the
+noise floor will fail, so thresholds for rounding-level checks should be derived from a two-precision measurement.

@@ -36,7 +36,7 @@ Run V1 and V2 cases (CSV output goes to `results/`, plots to `docs/figures/`):
 ./build/reflood cases/v1_slab_bi1.in
 ./build/reflood cases/v1_cyl_source.in
 python3 scripts/plot_v1.py        # writes docs/figures/v1_verification.png
-./build/reflood_quench            # runs 3 Yamanouchi demo cases + 13-case dimensionless grid
+./build/reflood_quench            # runs 3 Yamanouchi demo cases + 13 grid runs (4 independent Phi values)
 python3 scripts/plot_v2.py        # writes docs/figures/v2_quench_front.png
 ```
 
@@ -96,18 +96,46 @@ and backward Euler (`theta = 1`) for an unconditionally monotone M-matrix step o
 
 - **Closed-form speed & validation (`Q3e`):** `quench_yamanouchi_speed` satisfies Yamanouchi Eq. (7) to `<= 8.53e-16`
   and matches Eq. (9) at `Phi = 1000` within `5.00e-4`; invalid inputs return explicit `quench_err_*` / `fin_err_*` codes.
-- **13-case dimensionless grid (`Q3a`, `Q3b`):** across `Phi in {2, 3, 5, 7}` x `G_H in {1.8, 10, 60} kg/hr`
-  (`Bi in [9.39, 54.22]`) plus thin-wall `Bi = 0.05` at `dx/l_fin = 0.04, C_f = 0.10`, computed quench speed matches
-  Yamanouchi Eq. (8) within `0.582%` (criterion `< 5.0%`) with window independence `<= 4.15e-4` (criterion `< 1.5%`).
+- **13 runs, 4 independent `Phi` values (`Q3a`, `Q3b`):** `Phi in {2, 3, 5, 7}` x `G_H in {1.8, 10, 60} kg/hr`
+  plus a `Bi = 0.05` run, all at `dx/l_fin = 0.04, C_f = 0.10`. Because cell spacing is scaled by `l_fin`, the normalised
+  Eq. (6) problem depends only on `Phi`, `dx/l_fin` and `C_f`: the 13 runs are **not** a Biot-number coverage test and contain
+  only 4 independent `Phi` values. **0 of the 13 runs satisfy all of the paper's assumptions at once** (thin wall `Bi << 1`
+  AND `h_fb` inside the paper's fitted Eq. (11) range). Computed quench speed matches Yamanouchi Eq. (8) within `0.582%`
+  (criterion `< 5.0%`) with window independence `<= 4.15e-4` (criterion `< 1.5%`).
 - **Spatial refinement (`Q3-ref`) & audits (`Q3c`, `Q3d`):** error decreases monotonically across `dx/l_fin in {0.16, 0.08, 0.04}`
   with observed first-order convergence `p = 1.135..1.158` inside `(0.75, 1.30)`; switching `h_fb = 0` matches Track 1 `fin1d`
   bitwise (`0` bit mismatches); moving quench fronts satisfy the Track 1 energy bound (`|R|/bound <= 1.24e-2`).
+
+### Independent audit of V2 (post-audit criteria A1-A5, `docs/v2_audit_addendum.md`)
+An independent audit of commit `a64fab3` found one crash hazard (D1), test gaps (absolute front position, `perimeter != 1`,
+incomplete validation) and documentation overclaims. The criteria for the fixes were written, hashed and committed before the
+fixes and tests; they are **post-audit, not pre-registered** (`docs/v2_prereg_hashes.md`). Outcome: D1 fixed; `A4` exposed two more
+real defects, both fixed (`fin_init`/`fin_init_uniform` destroyed an already-initialised object on a rejected call;
+`quench_init` trapped SIGFPE on NaN input). One post-audit criterion **failed**: `A3b-scale E P=7.3: measured 2.035E-12 vs
+pre-registered 1.0e-12: FAILED`. The threshold was then changed to `1.0e-10` in a disclosed post-result amendment
+(`docs/v2_audit_amendment_r1.md`, with real128 evidence that the residual is rounding noise).
+Corrections to earlier wording are listed in `docs/v2_errata.md`.
+
+**A5 (informational, no pass/fail): fixed physical `dx = 1e-4 m`, `Phi = 3`, `theta = 1`, `C_f = 0.10`**
+
+| `Bi` | `dx/l_fin` | `n` | `u_num/u_an` | rel. error |
+| --- | --- | --- | --- | --- |
+| 0.05 | 0.0224 | 3047 | 0.99710 | 0.29% |
+| 1.00 | 0.1000 | 682 | 0.98492 | 1.51% |
+| 9.39 | 0.3064 | 223 | 0.94083 | 5.92% |
+| 54.22 | 0.7363 | 93 | 0.83373 | 16.63% |
+
+The error grows with `dx/l_fin` at fixed physical mesh: this is discretisation error (the finer `l_fin` at high `Bi` is
+under-resolved), not physics.
+
+**`theta` scope:** `quench_step` accepts any `theta in [0, 1]`, but the pre-registered justification (monotone M-matrix step,
+`O(dx)` order budget) holds for `theta = 1` only; all Track 2 verification uses `theta = 1`.
 
 ### Not verified / open limits (V2)
 - **Analytical verification only:** Track 2 verifies numerical solution of 1D PDE Eq. (6) against Eq. (8); experimental
   curves in Yamanouchi Figs. 9-11 and system codes (RELAP/TRACE) are NOT digitised or compared here.
 - **Model simplifications:** constant wall `k`, `rho`, `cp`, `delta`, `perimeter`; Eq. (6)/(8) assume `h_dry = 0`, `q''' = 0`,
-  and a radially lumped thin wall (`Bi << 1`), whereas fitted Eq. (11) `h_fb` reaches `Bi = 9.39..54.22` (the solver verifies the
+  and a radially lumped thin wall (`Bi << 1`), whereas the fitted Eq. (11) `h_fb` used in the grid runs reaches `Bi = 9.39..54.22` (the solver verifies the
   1D PDE, not 2D radial conduction validity at high Bi); lagged explicit switch yields `O(dx)` convergence order.
 - **Reference items (`REFERENCE NEEDED`):** calorie conversion `1 kcal_IT = 4186.8 J` (`docs/v2_model.md`), rounding-error model
   constants (`docs/v2_criteria_track1.md`), and frozen V1 references (`docs/model.md`, `src/analytical.f90` unchanged).
