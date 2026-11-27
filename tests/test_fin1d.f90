@@ -24,6 +24,10 @@
 !>   Q5b    : FP environment untouched across valid and rejected calls in fin_init and fin_step
 !>   Q5c    : acceptance region across {1e-10, 1, 1e10} (17496 checks, 0 violations)
 !>   Q5d    : 40000-sample randomised sweep (20k fin_init + 20k fin_step), 0 exceptions, 0 violations
+!>
+!> POST-AUDIT CRITERIA (docs/v2_audit_addendum.md, added after independent audit at a64fab3; NOT pre-registered):
+!>   A3a : non-unit perimeter in {0.5, 2.0, 7.3} on Q1a steady dir/ins (T & E_exact), dir/dir (T), ins+src (T, q_gen, q_loss)
+!>   A4  : complete Q5a validation (t_f +/-Inf, qvol NaN/-Inf, explicit dt=0/NaN, fin_lambda_g, state untouched on failed init)
 program test_fin1d
   use, intrinsic :: iso_fortran_env, only: int64
   use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan, ieee_positive_inf, ieee_is_finite
@@ -51,6 +55,8 @@ program test_fin1d
   call test_q5b_fp_environment()
   call test_q5c_acceptance_region()
   call test_q5d_random_sweep()
+  call test_a3_perimeter()
+  call test_a4_fin_validation()
 
   print '(a)', '------------------------------------------------------------'
   if (nfail == 0) then
@@ -1114,5 +1120,194 @@ contains
     print '(a,i0,a,i0,a,i0)', '  Q5d-step samples=', nsamp, ' accepted=', nacc, ' rejected=', nrej
     call check('Q5d-step 20000 fin_step sweep: 0 violations', nvio == 0 .and. nsamp == 20000, real(nvio, dp))
   end subroutine test_q5d_random_sweep
+
+  !> Added after independent audit (docs/v2_audit_addendum.md, criterion A3a):
+  !> verify non-unit perimeter scaling in steady analytical T, fin_energy, q_gen_step, and q_loss_step.
+  subroutine test_a3_perimeter()
+    type(fin_t) :: fin
+    integer :: ip, i, n
+    real(dp) :: perims(3), length, k_val, rho, cp, delta, h_val, t_l, t_r, t_f
+    real(dp) :: m_par, maxerr, tex, e_num, e_ex, e_rel, qg, ql, qga, q_ex
+    real(dp) :: err_t, err_qg, err_ql, t_ex_const
+    real(dp), allocatable :: hs(:), qv(:)
+    character(len=16) :: lbl
+
+    perims = [0.5_dp, 2.0_dp, 7.3_dp]
+    length = 1.0_dp; k_val = 20.0_dp; rho = 8100.0_dp; cp = 500.0_dp
+    delta = 1.0e-3_dp; h_val = 0.08_dp
+    t_l = 500.0_dp; t_r = 400.0_dp; t_f = 300.0_dp
+    m_par = sqrt(h_val / (k_val * delta))
+
+    print '(a)', 'A3a (post-audit) non-unit perimeter in {0.5, 2.0, 7.3}'
+    do ip = 1, 3
+      write(lbl, '(f4.1)') perims(ip)
+
+      n = 200
+      allocate(hs(n), qv(n))
+      hs = h_val; qv = 0.0_dp
+
+      ! Steady dir/ins: temperature and extensive stored energy E_exact(perimeter)
+      call fin_init_uniform(fin, n, length, k_val, rho, cp, delta, perims(ip), &
+                            fin_bc_dirichlet, t_l, fin_bc_insulated, 0.0_dp, t_f)
+      call fin_step(fin, 1.0e20_dp, 1.0_dp, hs, t_f, qv, qg, ql, qga)
+      maxerr = 0.0_dp
+      do i = 1, n
+        tex = t_f + (t_l - t_f) * cosh(m_par * (length - fin%x_cell(i))) / cosh(m_par * length)
+        maxerr = max(maxerr, abs(fin%t(i) - tex) / abs(t_l - t_f))
+      end do
+      call check('A3a-temp dir/ins P=' // trim(lbl) // ' rel err < 1e-4', maxerr < 1.0e-4_dp, maxerr)
+
+      e_num = fin_energy(fin)
+      e_ex = perims(ip) * rho * cp * delta * (length * t_f + (t_l - t_f) * tanh(m_par * length) / m_par)
+      e_rel = abs(e_num - e_ex) / e_ex
+      call check('A3a-en dir/ins P=' // trim(lbl) // ' rel err < 1e-4', e_rel < 1.0e-4_dp, e_rel)
+
+      ! Steady dir/dir: temperature
+      call fin_init_uniform(fin, n, length, k_val, rho, cp, delta, perims(ip), &
+                            fin_bc_dirichlet, t_l, fin_bc_dirichlet, t_r, t_f)
+      call fin_step(fin, 1.0e20_dp, 1.0_dp, hs, t_f, qv, qg, ql, qga)
+      maxerr = 0.0_dp
+      do i = 1, n
+        tex = t_f + ((t_l - t_f) * sinh(m_par * (length - fin%x_cell(i))) + &
+                     (t_r - t_f) * sinh(m_par * fin%x_cell(i))) / sinh(m_par * length)
+        maxerr = max(maxerr, abs(fin%t(i) - tex) / abs(t_l - t_f))
+      end do
+      call check('A3a-temp dir/dir P=' // trim(lbl) // ' rel err < 1e-4', maxerr < 1.0e-4_dp, maxerr)
+      deallocate(hs, qv)
+
+      ! Steady insulated + uniform source starting from steady T_ex: checks T, q_gen, and q_loss
+      n = 50
+      allocate(hs(n), qv(n))
+      hs = 500.0_dp; qv = 1.0e8_dp
+      t_ex_const = t_f + qv(1) * delta / hs(1)
+      q_ex = 1.0_dp * perims(ip) * delta * length * qv(1)
+      call fin_init_uniform(fin, n, length, k_val, rho, cp, delta, perims(ip), &
+                            fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, t_ex_const)
+      call fin_step(fin, 1.0_dp, 1.0_dp, hs, t_f, qv, qg, ql, qga)
+      err_t = maxval(abs(fin%t - t_ex_const)) / (eps * t_ex_const)
+      err_qg = abs(qg - q_ex) / (eps * q_ex)
+      err_ql = abs(ql - q_ex) / (eps * q_ex)
+      call check('A3a-src T P=' // trim(lbl) // ' <= 100*eps*Tex', err_t <= 100.0_dp, err_t)
+      call check('A3a-src q_gen P=' // trim(lbl) // ' <= 100*eps*Q', err_qg <= 100.0_dp, err_qg)
+      call check('A3a-src q_loss P=' // trim(lbl) // ' <= 100*eps*Q', err_ql <= 100.0_dp, err_ql)
+      deallocate(hs, qv)
+    end do
+  end subroutine test_a3_perimeter
+
+  !> Added after independent audit (docs/v2_audit_addendum.md, criterion A4-fin):
+  !> complete missing Q5a NaN/Inf/dt=0 checks, fin_lambda_g validation, and state preservation on failed init.
+  subroutine a4_check_fin_kept(label, fin_obj, exp_st, got_st, n_sav, k_sav, t_sav)
+    character(len=*), intent(in) :: label
+    type(fin_t), intent(in) :: fin_obj
+    integer, intent(in) :: exp_st, got_st, n_sav
+    real(dp), intent(in) :: k_sav, t_sav(:)
+    logical :: kept
+    kept = .false.
+    if (allocated(fin_obj%t)) then
+      if (size(fin_obj%t) == size(t_sav)) then
+        kept = (got_st == exp_st) .and. (fin_obj%n == n_sav) .and. &
+               same_bits(fin_obj%k, k_sav) .and. all_same_bits(fin_obj%t, t_sav)
+      end if
+    end if
+    call check(label, kept, real(got_st, dp))
+  end subroutine a4_check_fin_kept
+
+  subroutine test_a4_fin_validation()
+    type(fin_t) :: fin, fin_uninit, fin_valid
+    real(dp) :: dx(5), dx_bad(4), hs(5), hs_bad(4), qv(5), t_saved(5)
+    real(dp) :: qg, ql, qga, nan, pinf, ninf, lam, dtm, k_saved
+    integer :: st, n_saved
+
+    nan = ieee_value(1.0_dp, ieee_quiet_nan)
+    pinf = ieee_value(1.0_dp, ieee_positive_inf)
+    ninf = -pinf
+    dx = 0.2_dp; dx_bad = 0.25_dp; hs = 500.0_dp; hs_bad = 500.0_dp; qv = 0.0_dp
+
+    print '(a)', 'A4-fin (post-audit) complete Q5a validation, fin_lambda_g, and failed-init state preservation'
+    call fin_init_uniform(fin, 5, 1.0_dp, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                          fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 350.0_dp, status=st)
+    t_saved = fin%t
+
+    ! Missing fin_step boundary/NaN/Inf checks
+    call fin_step(fin, 1.0_dp, 0.5_dp, hs, pinf, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step t_f=+Inf -> fin_err_tf', st == fin_err_tf .and. all_same_bits(fin%t, t_saved), real(st, dp))
+    call fin_step(fin, 1.0_dp, 0.5_dp, hs, ninf, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step t_f=-Inf -> fin_err_tf', st == fin_err_tf .and. all_same_bits(fin%t, t_saved), real(st, dp))
+    qv = 0.0_dp; qv(2) = nan
+    call fin_step(fin, 1.0_dp, 0.5_dp, hs, 300.0_dp, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step qvol=NaN -> fin_err_qvol', st == fin_err_qvol .and. all_same_bits(fin%t, t_saved), real(st, dp))
+    qv(2) = ninf
+    call fin_step(fin, 1.0_dp, 0.5_dp, hs, 300.0_dp, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step qvol=-Inf -> fin_err_qvol', st == fin_err_qvol .and. all_same_bits(fin%t, t_saved), real(st, dp))
+    qv = 0.0_dp
+    call fin_step(fin, 0.0_dp, 0.0_dp, hs, 300.0_dp, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step explicit dt=0 -> fin_err_dt', st == fin_err_dt .and. all_same_bits(fin%t, t_saved), real(st, dp))
+    call fin_step(fin, nan, 0.0_dp, hs, 300.0_dp, qv, qg, ql, qga, status=st)
+    call check('A4 fin_step explicit dt=NaN -> fin_err_dt', st == fin_err_dt .and. all_same_bits(fin%t, t_saved), real(st, dp))
+
+    ! fin_lambda_g validation & parity with fin_max_stable_dt
+    call fin_lambda_g(fin_uninit, hs, lam, status=st)
+    call check('A4 fin_lambda_g uninit -> fin_err_uninit', st == fin_err_uninit, real(st, dp))
+    call fin_lambda_g(fin, hs_bad, lam, status=st)
+    call check('A4 fin_lambda_g size -> fin_err_size', st == fin_err_size, real(st, dp))
+    hs(3) = -1.0_dp
+    call fin_lambda_g(fin, hs, lam, status=st)
+    call check('A4 fin_lambda_g h<0 -> fin_err_hsink', st == fin_err_hsink, real(st, dp))
+    hs(3) = nan
+    call fin_lambda_g(fin, hs, lam, status=st)
+    call check('A4 fin_lambda_g h=NaN -> fin_err_hsink', st == fin_err_hsink, real(st, dp))
+    hs(3) = pinf
+    call fin_lambda_g(fin, hs, lam, status=st)
+    call check('A4 fin_lambda_g h=+Inf -> fin_err_hsink', st == fin_err_hsink, real(st, dp))
+    hs = 1.0e308_dp
+    call fin_lambda_g(fin, hs, lam, status=st)
+    call check('A4 fin_lambda_g overflow -> fin_err_range', st == fin_err_range, real(st, dp))
+    hs = 500.0_dp
+    call fin_lambda_g(fin, hs, lam, status=st)
+    dtm = fin_max_stable_dt(fin, hs, 0.0_dp)
+    call check('A4 fin_lambda_g parity == 2/dtmax', &
+               st == fin_ok .and. abs(lam - 2.0_dp / dtm) <= 10.0_dp * eps * lam, abs(lam - 2.0_dp / dtm) / lam)
+
+    ! State untouched before/after failed fin_init / fin_init_uniform on already-initialised fin_valid
+    call fin_init_uniform(fin_valid, 5, 1.0_dp, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                          fin_bc_dirichlet, 500.0_dp, fin_bc_insulated, 0.0_dp, 350.0_dp, status=st)
+    n_saved = fin_valid%n
+    k_saved = fin_valid%k
+    t_saved = fin_valid%t
+
+    call fin_init(fin_valid, 0, dx, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                  fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init failed (n=0) preserves valid state', fin_valid, fin_err_n, st, n_saved, k_saved, t_saved)
+
+    call fin_init(fin_valid, 5, dx_bad, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                  fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init failed (size) preserves valid state', &
+                           fin_valid, fin_err_size, st, n_saved, k_saved, t_saved)
+
+    call fin_init(fin_valid, 5, dx, 0.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                  fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init failed (k=0) preserves valid state', fin_valid, fin_err_k, st, n_saved, k_saved, t_saved)
+
+    call fin_init(fin_valid, 5, dx, 20.0_dp, 1.0e200_dp, 1.0e200_dp, 1.0e-3_dp, 1.0_dp, &
+                  fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init failed (range) preserves valid state', &
+                           fin_valid, fin_err_range, st, n_saved, k_saved, t_saved)
+
+    call fin_init_uniform(fin_valid, 5, 0.0_dp, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                          fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init_uniform failed (length=0) preserves valid state', &
+                           fin_valid, fin_err_dx, st, n_saved, k_saved, t_saved)
+
+    call fin_init_uniform(fin_valid, 1, 1.0e308_dp, 20.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                          fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call a4_check_fin_kept('A4 fin_init_uniform failed (range) preserves valid state', &
+                           fin_valid, fin_err_range, st, n_saved, k_saved, t_saved)
+
+    ! Uninitialised target remains unallocated on failed fin_init
+    call fin_init(fin_uninit, 5, dx, -1.0_dp, 8100.0_dp, 500.0_dp, 1.0e-3_dp, 1.0_dp, &
+                  fin_bc_insulated, 0.0_dp, fin_bc_insulated, 0.0_dp, 300.0_dp, status=st)
+    call check('A4 fin_init failed on uninit stays unallocated', &
+               st == fin_err_k .and. (.not. allocated(fin_uninit%t)), real(st, dp))
+  end subroutine test_a4_fin_validation
 
 end program test_fin1d
