@@ -57,10 +57,16 @@ contains
     if (.not. ieee_is_finite(t_sat)) then
       call reject('quench_init', quench_err_tsat, status); return
     end if
-    if (.not. ieee_is_finite(t_0) .or. .not. (t_0 > t_sat)) then
+    if (.not. ieee_is_finite(t_0)) then
       call reject('quench_init', quench_err_t0, status); return
     end if
-    if (.not. ieee_is_finite(t_inf) .or. .not. (t_inf > t_0)) then
+    if (.not. (t_0 > t_sat)) then
+      call reject('quench_init', quench_err_t0, status); return
+    end if
+    if (.not. ieee_is_finite(t_inf)) then
+      call reject('quench_init', quench_err_tinf, status); return
+    end if
+    if (.not. (t_inf > t_0)) then
       call reject('quench_init', quench_err_tinf, status); return
     end if
     if (.not. is_positive(x_seed)) then

@@ -68,7 +68,7 @@ contains
   !> Initialise a 1D fin grid with arbitrary positive cell widths dx(1:n).
   subroutine fin_init(fin, n, dx, k, rho, cp, delta, perimeter, bc_left, t_left, &
                       bc_right, t_right, t_init, status)
-    type(fin_t), intent(out) :: fin
+    type(fin_t), intent(inout) :: fin
     integer,  intent(in) :: n, bc_left, bc_right
     real(dp), intent(in) :: dx(:), k, rho, cp, delta, perimeter
     real(dp), intent(in) :: t_left, t_right, t_init
@@ -135,6 +135,8 @@ contains
     fin%t_left = merge(t_left, 0.0_dp, bc_left == fin_bc_dirichlet)
     fin%t_right = merge(t_right, 0.0_dp, bc_right == fin_bc_dirichlet)
 
+    if (allocated(fin%dx)) deallocate(fin%dx, fin%x_face, fin%x_cell, fin%area_lat, &
+                                      fin%vol, fin%cap, fin%g_w, fin%g_e, fin%t)
     allocate(fin%dx(n), fin%x_face(n), fin%x_cell(n), fin%area_lat(n), &
              fin%vol(n), fin%cap(n), fin%g_w(n), fin%g_e(n), fin%t(n))
 
@@ -169,7 +171,7 @@ contains
   !> Convenience wrapper for a uniform grid of n cells on [0, length].
   subroutine fin_init_uniform(fin, n, length, k, rho, cp, delta, perimeter, bc_left, t_left, &
                               bc_right, t_right, t_init, status)
-    type(fin_t), intent(out) :: fin
+    type(fin_t), intent(inout) :: fin
     integer,  intent(in) :: n, bc_left, bc_right
     real(dp), intent(in) :: length, k, rho, cp, delta, perimeter
     real(dp), intent(in) :: t_left, t_right, t_init
