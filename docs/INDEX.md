@@ -26,3 +26,15 @@ python3 scripts/plot_v2.py               # regenerate docs/figures/v2_quench_fro
 Expected `[PASS]` lines: `test_conduction` 202, `test_fin1d` 144, `test_quench` 133. V1 has 40 further energy-table rows
 (242 checks in total, `docs/test_catalogue.md`). The catalogues are regenerated with `tools/gen_catalogue.py` and
 `tools/gen_catalogue_v2.py` from saved test outputs. A different gfortran version could change a last digit of a printed value.
+
+## External report references and reference output
+
+- Some documents refer to `reflood-fortran_reports/`. These point to local working reports that are **not part of this repository**.
+  Every number in the documentation is reproducible with `make test` and `make test-debug`.
+- `docs/reference_outputs/phase8_release_test.txt` is a byte-identical copy of the V1 printed-output baseline used by the
+  regression check (SHA-256 `e75c99ad09548eb7a072253238e4d94e0533d0f0d6ee6a705bd058332fa7b170`). Compare, after a release build
+  (`make clean && make test`):
+
+```bash
+diff <(./build/test_conduction) <(tail -n +9 docs/reference_outputs/phase8_release_test.txt) && echo V1_DIFF_EMPTY
+```
