@@ -1,167 +1,107 @@
 # Reflood Thermal-Hydraulics Solver (Fortran)
 
-A verification-first 1D transient heat-conduction solver for rods/slabs (V1, finite volume, theta-method), written in Fortran 2008 (gfortran).
-V2 adds a generic axial fin solver (`fin1d`) with a variable-time-step energy audit, and a quench-front model after Yamanouchi (1968).
-Every acceptance criterion was written down and hashed before the code or tests it governs were run; changes after the fact are disclosed.
-All verification is against analytical solutions, manufactured solutions and exact discrete identities. **There is no experimental validation.**
-Mutation tests and a derived a-priori rounding-error bound check that the tests can actually fail.
-Build with `make`, test with `make test` and `make test-debug` (strict warnings, `-std=f2018`, FP traps in the debug build).
+A verification-first 1D transient heat-conduction and quench-front solver written in modern Fortran (Fortran 2018 standard, `gfortran`). Version V1 solves 1D radial/planar transient conduction with an a-priori Kahan energy-balance audit; Version V2 adds a generic axial fin solver (`fin1d`) with variable time steps and grids, plus a conduction-controlled quench-front module implementing the Yamanouchi (1968) moving-front model. All checks verify the numerical solver against analytical solutions, manufactured solutions, and exact discrete identities rather than experimental data.
 
-## What is verified, and what is NOT
+## Physics and numerics overview
 
-Limitations first.
+- **V1 — 1D transient conduction (`src/conduction.f90`, `src/energy_audit.f90`):** Solves $\rho c_p \frac{\partial T}{\partial t} = \frac{1}{r^m} \frac{\partial}{\partial r}\left(r^m k \frac{\partial T}{\partial r}\right) + q'''$ for a slab ($m = 0$) or cylindrical rod ($m = 1$) on a uniform cell-centred finite-volume grid, with an insulated centreline ($r = 0$) and convective cooling $-k \frac{\partial T}{\partial r} = h (T - T_\infty)$ at $r = R$ (including $h = 0$). Time integration uses the $\theta$-method ($\theta = 0$ explicit, $0.5$ Crank-Nicolson, $1$ backward Euler) solved via the Thomas tridiagonal algorithm, paired with an a-priori rounding-error bound $|R| \le \varepsilon S \{N[6.5 + (9.5 - \theta)L] + 0.5 n + 10\}$ on the Kahan-summed discrete energy residual $R = \Delta E - (Q_{\text{gen}} - Q_{\text{loss}})$.
+- **V2 Track 1 — Generic 1D axial fin solver (`src/fin1d.f90`, `src/fin1d_audit.f90`):** Lifts V1's fixed-parameter limits by supporting arbitrary positive cell widths `dx(1:n)` with bitwise face-conductance symmetry `g_e(i) == g_w(i+1)`, independent insulated/Dirichlet end boundaries, time- and space-varying `h_sink(1:n) >= 0`, `qvol(1:n)`, `T_f(t)`, variable `dt` and `theta` per step, integer-exponent overflow/underflow pre-checks, and a variable-step Kahan energy audit.
+- **V2 Track 2 — Yamanouchi (1968) quench front (`src/quench.f90`):** Layers Yamanouchi's two-region wet/dry switching law onto `fin1d`, solving $\gamma_s C_s \delta \frac{\partial T}{\partial t} = \lambda_s \delta \frac{\partial^2 T}{\partial x^2} - h(T)(T - T_{\text{sat}})$ with $h(T) = h_{fb}$ for $T \le T_0$ and $h(T) = 0$ for $T > T_0$ (using lagged previous-step cell temperatures $T_i^k$ and backward Euler $\theta = 1$ for an unconditionally monotone M-matrix step). Exact moving-frame analytical speeds (Eqs. 7-9) and front position interpolation are provided for verification.
 
-| Not verified / not claimed | Detail |
-| --- | --- |
-| Experimental validation | None. Yamanouchi Figs. 9-11 and system codes (RELAP/TRACE) are not digitised or compared. |
-| Biot-number coverage of the quench model | The 13 quench grid runs are only **4 independent `Phi` values** (2, 3, 5, 7): the normalised problem depends on `Phi`, `dx/l_fin`, `C_f` only. |
-| Paper assumptions | **0 of the 13 runs satisfy all the paper's assumptions at once** (thin wall `Bi << 1` AND `h` inside the paper's fitted Eq. (11) range). |
-| Thin-wall validity at high `Bi` | Grid runs reach `Bi = 9.39..54.22`; the solver verifies the 1D PDE (Eq. 6), not radial conduction. |
-| `theta` in `quench_step` | Not restricted in code; the pre-registered justification holds for `theta = 1` only. |
-| V1 scope | Constant properties, uniform source, uniform grid, no cladding/gap; transient cylinder with `h > 0` has no analytical reference. |
-| Post-audit criteria A1-A5 | Written after the independent audit and before the tests (not before the initial V2 code); one threshold amended post-result (below). |
-| Open references | Items marked `REFERENCE NEEDED`: `docs/v2_model.md` (calorie conversion), `docs/v2_criteria_track1.md` (rounding-error model constants), `docs/model.md`. |
+## Repository layout
 
-| Verified | Evidence |
-| --- | --- |
-| V1 conduction vs analytical | Slab transient error <= 3e-6, steady cylinder with source 2e-5, spatial order 2.00, temporal order 1 / 1 / 2 (`docs/model.md`). |
-| V1 energy audit | Residual vs derived bound with no tunable constant: \|R\|/bound <= 0.12 on the 252-case grid. |
-| `fin1d` | Analytical steady fins (err <= 1.24e-5), MMS orders, 216-case energy audit \|R\|/bound <= 1.50e-2, four mutation detectors >= 5.85e6 x bound. |
-| Quench front | Speed vs Yamanouchi Eq. (8) within 0.582% (criterion 5%), first-order refinement p = 1.135..1.158. |
-| Test counts | `make test` and `make test-debug`: 519 checks = V1 242 (202 `[PASS]` lines + 40 energy-table rows) + `fin1d` 144 + quench 133; 479 are `[PASS]` lines. 0 failing. |
-
-## Quick start
-
-```bash
-make clean && make test        # release: -O2 -ffp-contract=off, -std=f2018, strict warnings
-make test-debug                # clean rebuild with -fcheck=all, backtrace, FPE traps
-make quench && ./build/reflood_quench     # V2 demo cases + 13 grid runs
-python3 scripts/plot_v2.py     # writes docs/figures/v2_quench_front.png
+```text
+.
+├── .github/workflows/ci.yml   # GitHub Actions build and make test workflow
+├── CITATION.cff               # Software citation metadata (version 2.0)
+├── LEARNING_LOG.md            # Session log and disclosed criterion history
+├── LICENSE                    # MIT License
+├── Makefile                   # Release/debug builds, test targets, and quench demo
+├── README.md                  # Project overview, verification summary, and build guide
+├── cases/                     # V1 sample input decks (slab and cylinder)
+├── data/                      # Reference data folder (public experimental data placeholder)
+├── docs/                      # Derivations, frozen pre-reg criteria, catalogues, errata, figures
+├── learning/                  # Introductory Fortran learning exercises
+├── results/                   # Runtime CSV output directory (gitignored)
+├── scripts/                   # Python plotting scripts for V1 and V2 figures
+├── src/                       # Fortran modules and CLI drivers (reflood, reflood_quench)
+├── tests/                     # Verification suites: test_conduction, test_fin1d, test_quench
+└── tools/                     # Automated Markdown test-catalogue generators
 ```
 
-Tested environment: WSL2 Ubuntu, gfortran 15.2.0, GNU make 4.4.1, Python 3.14.4 (numpy 2.3.5 / matplotlib 3.10.7 for plots only).
-A different gfortran version could change the last digit of a printed value.
+## Requirements
 
-## Repository map
+- **Fortran compiler:** `gfortran` supporting `-std=f2018` (tested with GNU Fortran `15.2.0` on Ubuntu 26.04.1 LTS / WSL2)
+- **Build tool:** GNU `make` (tested with `4.4.1`)
+- **Optional (figures/catalogues only):** Python 3 with `numpy` and `matplotlib` (for `scripts/plot_v1.py`, `scripts/plot_v2.py`, and `tools/gen_catalogue*.py`)
 
-| Path | Content |
-| --- | --- |
-| `src/` | Fortran modules: V1 `conduction`, `energy_audit`, `analytical`; V2 `fin1d`, `fin1d_audit`, `quench` |
-| `tests/` | `test_conduction`, `test_fin1d`, `test_quench` |
-| `docs/` | Models, pre-registered criteria, hashes (`v2_prereg_hashes.md`), catalogues, errata; start at `docs/INDEX.md` |
-| `cases/`, `scripts/`, `tools/` | Input files, plotting scripts, catalogue generators |
-| `LEARNING_LOG.md` | Session record including every disclosed criterion change |
+## Build and run
 
-## Verification strategy
+```bash
+# Release build (-O2 -ffp-contract=off -std=f2018 -Wall -Wextra -pedantic -Wconversion -Wimplicit-interface)
+make clean && make
 
-- **Analytical references:** closed-form solutions (slab series, Bessel modes, fin solutions, Yamanouchi Eq. 7/8/9) and manufactured solutions for convergence orders.
-- **Criteria hashed before code:** acceptance criteria are frozen documents whose SHA-256 values are recorded (`docs/v2_prereg_hashes.md`) and committed before the code they judge.
-- **Mutation tests:** deliberately wrong variants (wrong theta weight, perturbed `h_sink`, wrong `dt`, dropped perimeter, shifted front interpolation) must be detected with a stated margin.
-- **Energy audit with a-priori bound:** the residual `R = dE - (Q_gen - Q_loss)` is compared with a rounding-error bound derived before measuring (`docs/model.md`, `docs/v2_criteria_track1.md`).
-- **FP-trap debug build:** `make test-debug` runs with `-fcheck=all` and traps on invalid, zero-divide and overflow.
+# Run full verification suite in release mode (V1 conduction + V2 fin1d + V2 quench)
+make test
 
-## V1 results
+# Clean rebuild and run full verification suite with runtime & FPE checks
+# (-O0 -g -fcheck=all -fbacktrace -ffpe-trap=invalid,zero,overflow)
+make test-debug
 
-1D conduction, finite volume, theta-method (explicit / implicit / Crank-Nicolson).
-Equations and sources: `docs/model.md`.
+# Build and run the V2 Yamanouchi quench demonstration driver (3 demos + 13 grid runs)
+make quench && ./build/reflood_quench
 
-![V1 verification](docs/figures/v1_verification.png)
+# Run V1 sample cases (writes CSV files to results/)
+./build/reflood cases/v1_slab_bi1.in
+./build/reflood cases/v1_cyl_source.in
 
-Verification (all pass, `make test` and `make test-debug`): transient slab vs the classical series
-(error <= 3e-6), steady cylinder with generation (2e-5), spatial order 2.00,
-temporal order 1 / 1 / 2, explicit stability limit reproduced, insulated-rod
-(h = 0) analytical and eigenmode tests, stability and monotonicity tests.
-Energy balance: the residual R = dE - (Q_gen - Q_loss) is checked against a derived
-rounding-error bound with no tunable constant (`docs/model.md`); it passed on a
-252-case pre-registered grid with |R|/bound <= 0.12 and in the tests with
-|R|/bound <= 5.4e-2. The energy tests cannot detect consistent errors in
-conductance or heat capacity; the analytical and eigenmode tests do.
-This is *verification* only; no validation against data.
+# Optional: verify V1 output bit-identity against the saved baseline
+diff <(./build/test_conduction) <(tail -n +9 docs/reference_outputs/phase8_release_test.txt)
+```
 
+## Verification results
 
-## V2 results: axial fin solver (Track 1) and Yamanouchi (1968) quench front (Track 2)
+All tests below were executed in both release (`make test`) and debug (`make test-debug`, with `-fcheck=all` and FPE traps) on the current tree with `0` compiler warnings (`519` total checks: `479` `[PASS]` lines + `40` V1 energy-table rows; `0` failing). Exact details per family are in `docs/test_catalogue.md` and `docs/v2_test_catalogue.md`.
 
-V2 (tag `v2.0`) was implemented in two pre-registered tracks (criteria documents hashed before the code existed; hashes in
-`docs/v2_prereg_hashes.md`; combined catalogue in `docs/v2_test_catalogue.md`). The catalogue also contains the post-audit
-criteria A1-A5 described below. V1 output is bit-identical to `v1.0`.
+| Case | What it verifies | Reference (analytical / benchmark) | Metric | Result | Tolerance | Pass |
+| --- | --- | --- | --- | --- | --- | --- |
+| V1-a, V1-b (slab transient) | 1D slab conduction at Bi=1 and Bi=10 | Classical Fourier series (`src/analytical.f90`) | `max \|T - T_ex\|` | `7.93e-7` (Bi=1), `2.66e-6` (Bi=10) | `< 1e-5`, `< 1e-4` | PASS (2) |
+| V1-c (cylinder steady) | Steady cylinder with internal heat source | Exact closed-form radial profile | Relative error | `2.02e-5` | `< 1e-4` | PASS (1) |
+| V1-d, V1-e (convergence) | Spatial and temporal accuracy (explicit, implicit, CN) | Grid/step refinement ratios | Observed order `p` | `2.00` (space); `1.037..2.003` (time) | `1.8..2.3` (space/CN); `0.9..1.2` | PASS (4) |
+| V1 E1/E2/E6 & E4 (energy audit) | Discrete conservation & 6 loss-weight mutants | A-priori Kahan rounding bound (`docs/model.md`) | `\|R\| / bound` | `0.0534` (runs), `>= 1.89e5` (mutants) | `<= 1` (runs), `>= 100` (mutants) | PASS (40) |
+| V1 I1-I6 & S2/S4 | `h = 0` relaxation/modes ($J_0$), sharp explicit stability, conductance symmetry | Exact Bessel $J_0$ root, discrete modes, bitwise checks | Various (max root err, violations) | `7.51e-12` ($J_0$ root), `0` violations | `< 1e-9` root, `0` violations | PASS (43) |
+| `fin1d` Q1a (steady fins) | Steady analytical profiles (dir/ins, dir/dir, ins+source; unif & stretched) | Exact fin analytical solutions | Relative error | `<= 1.24e-5` (dir/ins, dir/dir); `1.02` x `eps*Tex` (src) | `< 1e-4` (`< 2e-4` stretch); `<= 100*eps` | PASS (8) |
+| `fin1d` Q4 (MMS convergence) | Manufactured-solution space & time orders (incl. variable `dt`) | Continuous MMS solution | Observed order `p` | `2.00` unif, `1.978` stretch; `0.998..2.004` time | `1.90..2.10` / `1.85..2.15` / `0.90..1.15` | PASS (6) |
+| `fin1d` Q2a-Q2d (variable-`dt` audit) | 216-case energy audit, quad residual, backward error, 4 mutants | A-priori variable-`dt` bound (`docs/v2_criteria_track1.md`) | `\|R\| / bound` | `0.015` (runs); `>= 5.85e6` (mutants) | `<= 1` (runs); `>= 100` (mutants) | PASS (26) |
+| `fin1d` Q5a-Q5d & A4-fin (robustness) | Validation status codes, FP env invariance, 40,000 random samples, state kept on failed init | IEEE-754 env & bitwise state comparisons | FPE traps / violations | `0` FPE traps, `0` violations | `0` traps / `0` violations | PASS (72) |
+| `fin1d` A3a (post-audit perimeter) | Non-unit perimeter $P_w \in \{0.5, 2.0, 7.3\}$ on temperature, `E_exact(P_w)`, `q_gen`, `q_loss` | Analytical extensive fin expressions | Relative error | `<= 1.24e-5` (`T`), `<= 3.19e-6` (`E`), `<= 0.655` (`src`) | `< 1e-4`, `<= 100*eps` | PASS (18) |
+| `quench` Q3a, Q3b (speed grid) | Front speed & window difference across 13 runs (4 independent $\Phi$ values) | Yamanouchi Eq. (8) closed-form velocity | `\|u_num - u_an\| / u_an` | `0.00582` (speed), `0.000415` (window) | `< 0.05`, `< 0.015` | PASS (26) |
+| `quench` Q3-ref, Q3c, Q3d, Q3e | Spatial refinement order, `h_fb = 0` bitwise parity, moving energy audit, Eq. (7)/(9) | Eq. (7)/(8)/(9), Track 1 `fin1d`, frozen bound | Order / rel. err / `\|R\|/bound` | `p = 1.135..1.158`, `0` bit diffs, `\|R\|/bound = 0.0124` | `0.75..1.30`, `0`, `<= 1` | PASS (26) |
+| `quench` A1, A2, A4-q (post-audit) | Rejection crash safety (D1), absolute front position `x_f(t)`, interpolation unit tests, NaN/Inf validation | Exact moving-wave $x_{\text{seed}} + u_{\text{an}} t$ & exact crossing profiles | Ratio to bound / violations | `0.238` (`A2a`), `0` (`A2b`), `0` crashes | `<= 1` (`0.025 u t + 1.5 dx`), `0` violations | PASS (66) |
+| `quench` A3b (post-audit perimeter) | Non-unit perimeter scaling of speed, `E`, and `Q_loss` ($P_w \in \{0.5, 2.0, 7.3\}$) | Linear extensive scaling $E(P_w)/P_w = E(1)$ | Relative diff | `2.035e-12` (`E`, amended), `3.35e-11` (`Q_loss`) | `<= 1e-10` (amended post-result for `E`) | PASS (15) |
+| Tag `v1.0` worktree check | Historical `v1.0` build & full V1 verification after rewrite | Clean build in detached `v1.0` worktree | Check pass count | `202` `[PASS]` + `40` energy rows = `242` | `0` failures (release & debug) | PASS (242) |
 
-### Track 1: generic 1D axial fin conduction (`src/fin1d.f90`, `src/fin1d_audit.f90`)
-Lifts all six V1 limits (`docs/v2_numerical_design.md`, `docs/v2_criteria_track1.md`):
-- Time- and space-varying `h_sink(1:n) >= 0`, `qvol(1:n)`, and time-varying coolant `t_f` passed per step;
-- Variable `dt` and variable `theta` per step, non-uniform grids `dx(1:n)` with bitwise conductance symmetry
-  `g_e(i) == g_w(i+1)`, and independent insulated/Dirichlet boundary conditions at both axial ends;
-- Derived variable-`dt` Kahan energy audit (`|R| <= eps * bound`, frozen a-priori bound): verified across a
-  216-case frozen grid (`|R|/bound <= 1.50e-2`, bitwise parity with independent oracle), quad-precision residual
-  difference (`<= 6.83e-4` of bound), backward error (`<= 8.16e-2`), and four mutation detectors (`>= 5.85e6` x bound);
-- Analytical steady fin solutions (`err <= 1.24e-5`), discrete eigenmodes (`|T - Tex|/tol <= 7.42e-4`),
-  MMS spatial order (`2.00` uniform / `1.978` stretched) and temporal order (`1.00` / `0.998` / `2.00` / `2.004`),
-  and integer-exponent magnitude pre-checks across 40,000 random samples with `0` FPE traps under `test-debug`.
+- **Disclosed post-result amendment (`docs/v2_audit_amendment_r1.md`):** On the initial run of post-audit check `A3b-scale E`, `P = 7.3` measured `2.035e-12` against the pre-set addendum bound `1.0e-12` (**FAILED**). Quad-precision (`real128`) runs reduced the residual by 18 orders of magnitude (`5.98e-30`) with zero switching differences (`switch_diffs = 0`), confirming IEEE-754 dry-region rounding noise. The `A3b-scale E` threshold was amended post-result to `1.0e-10` (matching sibling `A3b-scale Qloss`); perimeter-drop mutations remain detected at `>= 4.9e9 x` above the `1e-10` bound.
+- **Informational Biot-number sweep (`A5`, no pass/fail):** With a fixed physical mesh `dx = 1.0e-4 m` at `Phi = 3.0`, `theta = 1`, `C_f = 0.10`, `u_num / u_an` drops from `0.99710` (`Bi = 0.05`, `dx/l_fin = 0.0224`, rel. err `0.29%`) through `0.98492` (`Bi = 1.00`, `0.1000`, `1.51%`) and `0.94083` (`Bi = 9.39`, `0.3064`, `5.92%`) to `0.83373` (`Bi = 54.22`, `0.7363`, `16.63%`), isolating mesh-resolution error vs `dx/l_fin`.
 
-### Track 2: Yamanouchi (1968) quench front (`src/quench.f90`, `src/main_quench.f90`)
-Layers the wet/dry switching law of Atsuo Yamanouchi (*J. Nucl. Sci. Technol.* 5(11), pp. 547-558, Nov. 1968)
-onto Track 1 (`docs/v2_model.md`, `docs/v2_criteria_track2.md`), using lagged previous-step cell temperatures `T_i^k`
-and backward Euler (`theta = 1`) for an unconditionally monotone M-matrix step operator:
+## Limitations and planned work
 
-![V2 quench front verification](docs/figures/v2_quench_front.png)
+- **No experimental validation:** Only analytical, manufactured-solution, and discrete identity verification has been performed. Yamanouchi Figs. 9-11 and system codes (RELAP/TRACE) are not compared or digitised here.
+- **Scope of the 13 quench grid runs:** Because Track 2 scales cell spacing by `l_fin`, the normalised 1D Eq. (6) system depends only on `Phi`, `dx/l_fin`, and `C_f`. The 13 grid runs therefore test only **4 independent `Phi` values** (`2, 3, 5, 7`) and are not a physical Biot-number sweep. **0 of 13 runs** simultaneously satisfy both Yamanouchi assumptions (thin-wall `Bi << 1` and fitted Eq. 11 `h_fb`, which gives `Bi in [9.39, 54.22]`). The solver verifies the 1D PDE (Eq. 6), not 2D radial conduction validity at high `Bi`.
+- **`theta` scope in `quench_step`:** `quench_step` accepts any `theta in [0, 1]`, while the pre-registered monotonicity and $O(\Delta x)$ justification holds for `theta = 1` only.
+- **V1 model limits:** Constant wall properties, uniform internal heat generation, no cladding/gap; transient cylinder with `h > 0` has no analytical reference; `rod_step` and `rod_max_stable_dt` lack the integer-exponent overflow pre-check used in `rod_init`.
+- **Open references (`REFERENCE NEEDED`):** Explicit items noted in `docs/model.md`, `docs/v2_criteria_track1.md`, and `docs/v2_model.md` (including $1\text{ kcal}_{\text{IT}} = 4186.8\text{ J}$ and rounding-model coefficient citations).
+- **Planned roadmap (not started):** V3 dispersed-flow vapour energy & droplet evaporation module; V4 spacer-grid droplet breakup closure; V5 comparison against public reflood experimental datasets (e.g. RBHT / FLECHT-SEASET) and Monte Carlo sensitivity analysis.
 
-- **Closed-form speed & validation (`Q3e`):** `quench_yamanouchi_speed` satisfies Yamanouchi Eq. (7) to `<= 8.53e-16`
-  and matches Eq. (9) at `Phi = 1000` within `5.00e-4`; invalid inputs return explicit `quench_err_*` / `fin_err_*` codes.
-- **13 runs, 4 independent `Phi` values (`Q3a`, `Q3b`):** `Phi in {2, 3, 5, 7}` x `G_H in {1.8, 10, 60} kg/hr`
-  plus a `Bi = 0.05` run, all at `dx/l_fin = 0.04, C_f = 0.10`. Because cell spacing is scaled by `l_fin`, the normalised
-  Eq. (6) problem depends only on `Phi`, `dx/l_fin` and `C_f`: the 13 runs are **not** a Biot-number coverage test and contain
-  only 4 independent `Phi` values. **0 of the 13 runs satisfy all of the paper's assumptions at once** (thin wall `Bi << 1`
-  AND `h_fb` inside the paper's fitted Eq. (11) range). Computed quench speed matches Yamanouchi Eq. (8) within `0.582%`
-  (criterion `< 5.0%`) with window independence `<= 4.15e-4` (criterion `< 1.5%`).
-- **Spatial refinement (`Q3-ref`) & audits (`Q3c`, `Q3d`):** error decreases monotonically across `dx/l_fin in {0.16, 0.08, 0.04}`
-  with observed first-order convergence `p = 1.135..1.158` inside `(0.75, 1.30)`; switching `h_fb = 0` matches Track 1 `fin1d`
-  bitwise (`0` bit mismatches); moving quench fronts satisfy the Track 1 energy bound (`|R|/bound <= 1.24e-2`).
+## Use of AI tools
 
-### Independent audit of V2 (post-audit criteria A1-A5, `docs/v2_audit_addendum.md`)
-An independent audit of commit `a64fab3` found one crash hazard (D1), test gaps (absolute front position, `perimeter != 1`,
-incomplete validation) and documentation overclaims. The post-audit criteria A1-A5 were **pre-registered after the independent audit and
-before the tests were written** (addendum SHA-256 `bdfe50f0f538e4296c2e7f93047d8b3348a886ca6ea665ab06f1bf02a643d515`, committed before the tests);
-they were not pre-registered before the initial V2 code. D1 was fixed, and `A4` exposed two more real defects, both fixed
-(`fin_init`/`fin_init_uniform` destroyed an already-initialised object on a rejected call; `quench_init` trapped SIGFPE on NaN input).
+This code was developed by Kamal Harahshah with substantial assistance from Anthropic's Claude (via Claude Code) for code generation, refactoring and review. All modelling choices, verification cases and acceptance decisions were made and checked by the author, and every stage was reviewed before being accepted. The verification results above were produced by running the code, not by the AI tool.
 
-**Failed and amended criterion:** `A3b-scale E P=7.3: measured 2.035E-12 vs pre-registered 1.0e-12: FAILED; threshold amended post-result to 1.0e-10 (docs/v2_audit_amendment_r1.md)`.
-The amendment is disclosed as post-result and carries real128 evidence that the residual is rounding noise. The sibling check
-`A3b-scale Qloss` passes its `1e-10` with a narrow margin (2.98). Corrections to earlier wording are in `docs/v2_errata.md`.
+## Author and contact
 
-**A5 (informational, no pass/fail): fixed physical `dx = 1e-4 m`, `Phi = 3`, `theta = 1`, `C_f = 0.10`**
+- **Kamal Harahshah**
+- GitHub: [https://github.com/kamal-harahshah](https://github.com/kamal-harahshah)
 
-| `Bi` | `dx/l_fin` | `n` | `u_num/u_an` | rel. error |
-| --- | --- | --- | --- | --- |
-| 0.05 | 0.0224 | 3047 | 0.99710 | 0.29% |
-| 1.00 | 0.1000 | 682 | 0.98492 | 1.51% |
-| 9.39 | 0.3064 | 223 | 0.94083 | 5.92% |
-| 54.22 | 0.7363 | 93 | 0.83373 | 16.63% |
+## License
 
-The 13 quench runs cover only 4 independent `Phi` values (2, 3, 5, 7), and none satisfies all the paper's assumptions at once
-(thin wall AND `h` inside the fitted range). The error growth with `dx/l_fin` is discretisation error at fixed physical mesh, not physics.
-
-**`theta` scope:** `quench_step` accepts any `theta in [0, 1]`, but the pre-registered justification (monotone M-matrix step,
-`O(dx)` order budget) holds for `theta = 1` only; all Track 2 verification uses `theta = 1`.
-
-### Not verified / open limits (V2)
-- **Analytical verification only:** Track 2 verifies numerical solution of 1D PDE Eq. (6) against Eq. (8); experimental
-  curves in Yamanouchi Figs. 9-11 and system codes (RELAP/TRACE) are NOT digitised or compared here.
-- **Model simplifications:** constant wall `k`, `rho`, `cp`, `delta`, `perimeter`; Eq. (6)/(8) assume `h_dry = 0`, `q''' = 0`,
-  and a radially lumped thin wall (`Bi << 1`), whereas the fitted Eq. (11) `h_fb` used in the grid runs reaches `Bi = 9.39..54.22` (the solver verifies the
-  1D PDE, not 2D radial conduction validity at high Bi); lagged explicit switch yields `O(dx)` convergence order.
-- **Reference items (`REFERENCE NEEDED`):** calorie conversion `1 kcal_IT = 4186.8 J` (`docs/v2_model.md`), rounding-error model
-  constants (`docs/v2_criteria_track1.md`), and frozen V1 references (`docs/model.md`, `src/analytical.f90` unchanged).
-
-## Citation and references
-
-- A. Yamanouchi, "Effect of core spray cooling in transient state after loss of coolant accident", *J. Nucl. Sci. Technol.* 5(11), 547-558 (1968), DOI 10.3327/jnst.5.547.
-- Items still marked `REFERENCE NEEDED` are listed in `docs/v2_model.md`, `docs/v2_criteria_track1.md` and `docs/model.md`.
-- To cite this software see `CITATION.cff`; licence: MIT (`LICENSE`).
-
-![V2 quench front verification](docs/figures/v2_quench_front.png)
-
-## AI assistance and verification
-
-The design decisions, acceptance criteria and review gates of this project were set and reviewed by the author (Kamal Harahshah).
-The code was written with AI coding assistants (Claude Code, Anthropic) under that review.
-Acceptance criteria were fixed before test runs; every later change of a criterion is disclosed (see LEARNING_LOG.md and docs/test_catalogue.md).
-All numbers quoted in the documentation are reproducible with `make test` and `make test-debug`.
+MIT License — see [LICENSE](LICENSE).

@@ -1,6 +1,12 @@
 build/
 *.o
 *.mod
+*.smod
+/reflood
+/reflood_quench
+/test_conduction
+/test_fin1d
+/test_quench
 __pycache__/
 *.csv.tmp
 results/*.csv
