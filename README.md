@@ -2,6 +2,8 @@
 
 A verification-first 1D transient heat-conduction and quench-front solver written in modern Fortran (Fortran 2018 standard, `gfortran`). Version V1 solves 1D radial/planar transient conduction with an a-priori Kahan energy-balance audit; Version V2 adds a generic axial fin solver (`fin1d`) with variable time steps and grids, plus a conduction-controlled quench-front module implementing the Yamanouchi (1968) moving-front model. All checks verify the numerical solver against analytical solutions, manufactured solutions, and exact discrete identities rather than experimental data.
 
+![V2 quench front](docs/figures/v2_quench_front.png)
+
 ## Physics and numerics overview
 
 - **V1 — 1D transient conduction (`src/conduction.f90`, `src/energy_audit.f90`):** Solves $\rho c_p \frac{\partial T}{\partial t} = \frac{1}{r^m} \frac{\partial}{\partial r}\left(r^m k \frac{\partial T}{\partial r}\right) + q'''$ for a slab ($m = 0$) or cylindrical rod ($m = 1$) on a uniform cell-centred finite-volume grid, with an insulated centreline ($r = 0$) and convective cooling $-k \frac{\partial T}{\partial r} = h (T - T_\infty)$ at $r = R$ (including $h = 0$). Time integration uses the $\theta$-method ($\theta = 0$ explicit, $0.5$ Crank-Nicolson, $1$ backward Euler) solved via the Thomas tridiagonal algorithm, paired with an a-priori rounding-error bound $|R| \le \varepsilon S \{N[6.5 + (9.5 - \theta)L] + 0.5 n + 10\}$ on the Kahan-summed discrete energy residual $R = \Delta E - (Q_{\text{gen}} - Q_{\text{loss}})$.
@@ -21,7 +23,7 @@ A verification-first 1D transient heat-conduction and quench-front solver writte
 ├── cases/                     # V1 sample input decks (slab and cylinder)
 ├── data/                      # Reference data folder (public experimental data placeholder)
 ├── docs/                      # Derivations, frozen pre-reg criteria, catalogues, errata, figures
-├── learning/                  # Introductory Fortran learning exercises
+├── learning/                  # Placeholder (empty)
 ├── results/                   # Runtime CSV output directory (gitignored)
 ├── scripts/                   # Python plotting scripts for V1 and V2 figures
 ├── src/                       # Fortran modules and CLI drivers (reflood, reflood_quench)
@@ -74,11 +76,11 @@ All tests below were executed in both release (`make test`) and debug (`make tes
 | `fin1d` Q4 (MMS convergence) | Manufactured-solution space & time orders (incl. variable `dt`) | Continuous MMS solution | Observed order `p` | `2.00` unif, `1.978` stretch; `0.998..2.004` time | `1.90..2.10` / `1.85..2.15` / `0.90..1.15` | PASS (6) |
 | `fin1d` Q2a-Q2d (variable-`dt` audit) | 216-case energy audit, quad residual, backward error, 4 mutants | A-priori variable-`dt` bound (`docs/v2_criteria_track1.md`) | `\|R\| / bound` | `0.015` (runs); `>= 5.85e6` (mutants) | `<= 1` (runs); `>= 100` (mutants) | PASS (26) |
 | `fin1d` Q5a-Q5d & A4-fin (robustness) | Validation status codes, FP env invariance, 40,000 random samples, state kept on failed init | IEEE-754 env & bitwise state comparisons | FPE traps / violations | `0` FPE traps, `0` violations | `0` traps / `0` violations | PASS (72) |
-| `fin1d` A3a (post-audit perimeter) | Non-unit perimeter $P_w \in \{0.5, 2.0, 7.3\}$ on temperature, `E_exact(P_w)`, `q_gen`, `q_loss` | Analytical extensive fin expressions | Relative error | `<= 1.24e-5` (`T`), `<= 3.19e-6` (`E`), `<= 0.655` (`src`) | `< 1e-4`, `<= 100*eps` | PASS (18) |
+| `fin1d` A3a (post-audit perimeter) | Non-unit perimeter $P_w \in \lbrace 0.5, 2.0, 7.3 \rbrace$ on temperature, `E_exact(P_w)`, `q_gen`, `q_loss` | Analytical extensive fin expressions | Relative error | `<= 1.24e-5` (`T`), `<= 3.19e-6` (`E`), `<= 0.655` (`src`) | `< 1e-4`, `<= 100*eps` | PASS (18) |
 | `quench` Q3a, Q3b (speed grid) | Front speed & window difference across 13 runs (4 independent $\Phi$ values) | Yamanouchi Eq. (8) closed-form velocity | `\|u_num - u_an\| / u_an` | `0.00582` (speed), `0.000415` (window) | `< 0.05`, `< 0.015` | PASS (26) |
 | `quench` Q3-ref, Q3c, Q3d, Q3e | Spatial refinement order, `h_fb = 0` bitwise parity, moving energy audit, Eq. (7)/(9) | Eq. (7)/(8)/(9), Track 1 `fin1d`, frozen bound | Order / rel. err / `\|R\|/bound` | `p = 1.135..1.158`, `0` bit diffs, `\|R\|/bound = 0.0124` | `0.75..1.30`, `0`, `<= 1` | PASS (26) |
 | `quench` A1, A2, A4-q (post-audit) | Rejection crash safety (D1), absolute front position `x_f(t)`, interpolation unit tests, NaN/Inf validation | Exact moving-wave $x_{\text{seed}} + u_{\text{an}} t$ & exact crossing profiles | Ratio to bound / violations | `0.238` (`A2a`), `0` (`A2b`), `0` crashes | `<= 1` (`0.025 u t + 1.5 dx`), `0` violations | PASS (66) |
-| `quench` A3b (post-audit perimeter) | Non-unit perimeter scaling of speed, `E`, and `Q_loss` ($P_w \in \{0.5, 2.0, 7.3\}$) | Linear extensive scaling $E(P_w)/P_w = E(1)$ | Relative diff | `2.035e-12` (`E`, amended), `3.35e-11` (`Q_loss`) | `<= 1e-10` (amended post-result for `E`) | PASS (15) |
+| `quench` A3b (post-audit perimeter) | Non-unit perimeter scaling of speed, `E`, and `Q_loss` ($P_w \in \lbrace 0.5, 2.0, 7.3 \rbrace$) | Linear extensive scaling $E(P_w)/P_w = E(1)$ | Relative diff | `2.035e-12` (`E`, amended), `3.35e-11` (`Q_loss`) | `<= 1e-10` (amended post-result for `E`) | PASS (15) |
 | Tag `v1.0` worktree check | Historical `v1.0` build & full V1 verification after rewrite | Clean build in detached `v1.0` worktree | Check pass count | `202` `[PASS]` + `40` energy rows = `242` | `0` failures (release & debug) | PASS (242) |
 
 - **Disclosed post-result amendment (`docs/v2_audit_amendment_r1.md`):** On the initial run of post-audit check `A3b-scale E`, `P = 7.3` measured `2.035e-12` against the pre-set addendum bound `1.0e-12` (**FAILED**). Quad-precision (`real128`) runs reduced the residual by 18 orders of magnitude (`5.98e-30`) with zero switching differences (`switch_diffs = 0`), confirming IEEE-754 dry-region rounding noise. The `A3b-scale E` threshold was amended post-result to `1.0e-10` (matching sibling `A3b-scale Qloss`); perimeter-drop mutations remain detected at `>= 4.9e9 x` above the `1e-10` bound.
