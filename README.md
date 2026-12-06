@@ -95,10 +95,6 @@ All tests below were executed in both release (`make test`) and debug (`make tes
 - **Open references (`REFERENCE NEEDED`):** Explicit items noted in `docs/model.md`, `docs/v2_criteria_track1.md`, and `docs/v2_model.md` (including $1\text{ kcal}_{\text{IT}} = 4186.8\text{ J}$ and rounding-model coefficient citations).
 - **Planned roadmap (not started):** V3 dispersed-flow vapour energy & droplet evaporation module; V4 spacer-grid droplet breakup closure; V5 comparison against public reflood experimental datasets (e.g. RBHT / FLECHT-SEASET) and Monte Carlo sensitivity analysis.
 
-## Use of AI tools
-
-This code was developed by Kamal Harahshah with substantial assistance from Anthropic's Claude (via Claude Code) for code generation, refactoring and review. All modelling choices, verification cases and acceptance decisions were made and checked by the author, and every stage was reviewed before being accepted. The verification results above were produced by running the code, not by the AI tool.
-
 ## Author and contact
 
 - **Kamal Harahshah**
